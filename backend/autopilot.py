@@ -439,7 +439,8 @@ async def tick(user_id: int, force: bool = False, follow_up: bool = False) -> di
                     summary["planner"] = 1
             except Exception as e:
                 log.exception("Planner failed for user %s: falling back to the fixed steps", user_id)
-                db.save_planner_state(user_id, assessment=db.get_planner_state(user_id).get("assessment") or "", concerns=[], mode="rules")
+                db.save_planner_state(user_id, assessment=db.get_planner_state(user_id).get("assessment") or "",
+                                      concerns=[f"What went wrong: {type(e).__name__}: {e}"[:220]], mode="rules")
                 summary["planner_failed"] = str(e)[:120]
         steps = (_silence, _chase, _watch) if planned_by_ai else (_clashes, _silence, _chase, _watch)
         if follow_up:  # the look two minutes after a student's own search: watched programmes are checked now, whatever their timer says
