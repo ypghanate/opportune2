@@ -12,6 +12,14 @@ const COLUMNS = [
 ];
 const STAGE_NAME = { ...Object.fromEntries(COLUMNS), withdrawn: "Withdrawn" };
 const NEXT = { to_apply: "applied", applied: "oa", oa: "interview", interview: "assessment_centre", assessment_centre: "offer" };
+// Not every company runs every round: besides the usual next step, a student can say they got another round of
+// the same stage, or that a stage never happened and jump ahead.
+const MORE = {
+  applied: [["interview", "No OA, got an interview"]],
+  oa: [["oa", "Another OA"], ["assessment_centre", "No interview, got an assessment centre"], ["offer", "No interview, got an offer"]],
+  interview: [["interview", "Another interview"], ["offer", "No assessment centre, got an offer"]],
+  assessment_centre: [["assessment_centre", "Another assessment centre"]],
+};
 const NEXT_LABEL = { applied: "Mark applied", oa: "Got an OA", interview: "Got an interview", assessment_centre: "Got an assessment centre", offer: "Got an offer" };
 const KIND = {
   apply: "Apply", practice: "Practice", oa: "OA", test: "Test", interview_prep: "Interview prep",
@@ -28,8 +36,8 @@ const when = (iso, withTime = true) => {
 // Stages that ask for a date: an online assessment has a deadline, a live event has a start time.
 const FIELDS = {
   oa: { shotOnly: true },
-  interview: { when: "start_time", label: "Interview date and time", minutes: "How long it lasts (minutes)" },
-  assessment_centre: { when: "start_time", label: "Assessment centre date and time", minutes: "How long it lasts (minutes)" },
+  interview: { shotOnly: true },
+  assessment_centre: { shotOnly: true },
 };
 
 function StageForm({ app, stage, onDone, onCancel }) {
@@ -63,7 +71,7 @@ function StageForm({ app, stage, onDone, onCancel }) {
       {spec?.shotOnly && (
         <label className="field">Screenshot of the employer's email
           <input type="file" required accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => setFile(e.target.files?.[0] || null)} />
-          <small className="muted">Claude reads the deadline and how long it takes from the screenshot, so there is nothing to type. The image is deleted straight after.</small>
+          <small className="muted">Claude reads the date, time and how long it takes from the screenshot, so there is nothing to type. The image is deleted straight after.</small>
         </label>
       )}
       {spec && !spec.shotOnly && (
@@ -147,6 +155,9 @@ function Card({ app, onChange }) {
       ) : (
         <div className="stage-actions">
           {next && <button className="pill pill-solid pill-sm" disabled={busy} onClick={() => move(next)}>{NEXT_LABEL[next]}</button>}
+          {(MORE[app.stage] || []).map(([st, label]) => (
+            <button key={label} className="link-btn" disabled={busy} onClick={() => move(st)}>{label}</button>
+          ))}
           {app.stage !== "withdrawn" && <button className="link-btn" disabled={busy} onClick={() => move("withdrawn")}>Withdraw</button>}
         </div>
       )}
