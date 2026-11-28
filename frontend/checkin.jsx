@@ -10,6 +10,7 @@ const EVERY_MS = 180_000;  // after that, at most one new-opportunity pop-up eve
 const readRan = () => getRanAt();
 const readQuiet = () => 0; // a reload starts a fresh visit, so nothing is resting
 const FIXED = ["interview", "assessment_centre"];
+const ROUNDS = { oa: "OA", interview: "interview", assessment_centre: "assessment centre" }; // stages that can come round again
 const clock = (iso) => new Date(iso).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 // Shown on every signed-in page while a finished block is waiting for an answer: did you do it?
@@ -19,6 +20,8 @@ export default function CheckIn({ path }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState("");
   const [msg, setMsg] = useState(null);
+  const [another, setAnother] = useState(false); // the "I got another interview" screenshot form is open
+  const [shot, setShot] = useState(null);
   const [quietUntil, setQuietUntil] = useState(readQuiet); // no new suggestion pop-up until this time (ms)
   const [ranAt, setRanAt] = useState(readRan); // when you first ran the agent this visit (0 = not yet, so no suggestion pop-ups)
   const shownAt = useRef({ id: null, at: 0 });
@@ -173,6 +176,28 @@ export default function CheckIn({ path }) {
     }
   }
 
+  async function addAnother() {
+    if (!shot) return;
+    setBusy("another");
+    setMsg(null);
+    try {
+      await api.checkin(current.id, true, "");  // this one is over
+      const f = new FormData();
+      f.append("stage", current.kind);
+      f.append("screenshot", shot);
+      await api.changeStage(current.application_id, f);
+      setMsg({ ok: true, text: `Added your next ${ROUNDS[current.kind]} from the email.` });
+      setDue((list) => list.filter((b) => b.id !== current.id));
+      setAnother(false);
+      setShot(null);
+      window.dispatchEvent(new Event("opps-changed"));
+    } catch (e) {
+      setMsg({ ok: false, text: e.message });
+    } finally {
+      setBusy("");
+    }
+  }
+
   const fixed = FIXED.includes(current?.kind);
   return (
     <section className="checkin" aria-live="polite" style={{ "--co": current?.colour || "var(--accent)" }}>
@@ -196,6 +221,18 @@ export default function CheckIn({ path }) {
               <button className="pill pill-sm" disabled={!!busy} onClick={() => answer(false)}>
                 {busy === "no" ? "Rebooking…" : fixed ? "No, missed it" : "Not yet, rebook it"}
               </button>
+              {ROUNDS[current.kind] && !another && (
+                <button className="pill pill-sm" disabled={!!busy} onClick={() => setAnother(true)}>Another {ROUNDS[current.kind]}</button>
+              )}
+              {another && (
+                <span className="checkin-another">
+                  <label className="muted">Screenshot of the new email
+                    <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => setShot(e.target.files?.[0] || null)} />
+                  </label>
+                  <button className="pill pill-solid pill-sm" disabled={!shot || !!busy} onClick={addAnother}>{busy === "another" ? "Reading the email…" : "Add it"}</button>
+                  <button className="link-btn" disabled={!!busy} onClick={() => { setAnother(false); setShot(null); }}>Cancel</button>
+                </span>
+              )}
               {due.length > 1 && <small className="muted">{due.length - 1} more waiting</small>}
               {canPing === "default" && <button className="link" onClick={() => Notification.requestPermission().then(setCanPing)}>Remind me with a notification</button>}
             </div>
