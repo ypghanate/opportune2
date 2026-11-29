@@ -338,11 +338,27 @@ async def plan(user_id: int, items: list[dict]) -> list[dict]:
 
 
 async def change_stage(user_id: int, args: dict) -> dict:
-    """update_stage: moves a company to a new stage and re-plans its blocks. Returns the tool's answer."""
-    found = extract_items(await _call(user_id, "update_stage", args))
-    if not found:
+    """update_stage: moves a company to a new stage and re-plans its blocks. Returns the tool's answer.
+    Runs inside this process, like plan(): starting a separate tool program for one click cost several seconds."""
+    t0 = time.time()
+    import server as tools
+    loop = asyncio.get_running_loop()
+    try:
+        token_json = await loop.run_in_executor(None, google_oauth.fresh_token_json, user_id)
+    except Exception:
+        raise RuntimeError("Google access expired or was removed. Reconnect Google on your Profile page")
+    if not token_json:
+        raise RuntimeError("Connect your Google account on your Profile page first")
+    t1, t2 = progress.USER.set(user_id), tools.TOKEN.set(token_json)
+    try:
+        out = await tools.update_stage(**args)
+    finally:
+        progress.USER.reset(t1)
+        tools.TOKEN.reset(t2)
+    log.info("[stage] user %s: %s in %.1fs", user_id, args.get("new_stage"), time.time() - t0)
+    if not out:
         raise RuntimeError("The stage change returned nothing")
-    return found[0]
+    return out
 
 
 async def reschedule(user_id: int, items: list[dict]) -> list[dict]:
