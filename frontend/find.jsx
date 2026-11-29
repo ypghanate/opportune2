@@ -8,7 +8,7 @@ const CATEGORIES = ["internship", "spring_week"];
 export default function Find() {
   const [profile, setProfile] = useState(null);
   const [query, setQuery] = useState("");
-  const [cats, setCats] = useState(["internship", "spring_week"]);
+  const [cats, setCats] = useState([]);
   const [run, setRun] = useState({ phase: "idle" });
 
   const [live, setLive] = useState({ stage: "", items: [], notes: [], queries: [], employers: [], phase: 0 });
