@@ -1,6 +1,7 @@
 import config  # noqa: F401  (loads .env first)
 
 import asyncio
+import time
 import os
 import uuid
 from contextlib import asynccontextmanager
@@ -482,7 +483,8 @@ async def change_stage(
     user=Depends(current_user),
 ):
     """Moves one application to a new stage. A screenshot of the employer's email fills in the deadline or interview time."""
-    found = db.get_applications(user["id"], application_id)
+    t_start = time.time()
+    found = await asyncio.to_thread(db.get_applications, user["id"], application_id)
     if not found:
         raise HTTPException(404, "Application not found")
     current = found[0]
@@ -490,7 +492,7 @@ async def change_stage(
         raise HTTPException(422, "Unknown stage")
     if duration_minutes is not None and not 5 <= duration_minutes <= 600:
         raise HTTPException(422, "Duration must be between 5 and 600 minutes")
-    if not db.get_google_token(user["id"]):
+    if not await asyncio.to_thread(db.get_google_token, user["id"]):
         raise HTTPException(400, "Connect your Google account on the Profile page first")
 
     if stage in SHOT_ONLY_STAGES and not (screenshot is not None and screenshot.filename):
@@ -526,6 +528,7 @@ async def change_stage(
         args["duration_minutes"] = duration_minutes
     if shot_path:
         args["screenshot_path"] = str(shot_path)
+    t_tools = time.time()
     try:
         result = await runner.change_stage(user["id"], args)
     except Exception as e:
@@ -537,17 +540,24 @@ async def change_stage(
 
     if result.get("error"):
         raise HTTPException(422, result["error"])
-    db.cancel_blocks(user["id"], result.get("cancelled") or [])
-    db.add_blocks(user["id"], result.get("blocks") or [])
+    t_save = time.time()
     facts = result.get("extracted") or {}
-    db.set_stage(
-        user["id"], application_id, stage,
-        deadline=deadline.strip() or facts.get("deadline"), start=start_time.strip() or facts.get("start_time"),
-        assumed=bool(result.get("deadline_assumed")), note=" ".join(result.get("notes") or []) or None,
-    )
+
+    def save():
+        db.cancel_blocks(user["id"], result.get("cancelled") or [])
+        db.add_blocks(user["id"], result.get("blocks") or [])
+        db.set_stage(
+            user["id"], application_id, stage,
+            deadline=deadline.strip() or facts.get("deadline"), start=start_time.strip() or facts.get("start_time"),
+            assumed=bool(result.get("deadline_assumed")), note=" ".join(result.get("notes") or []) or None,
+        )
+
+    await asyncio.to_thread(save)
     failed = [b for b in result.get("blocks") or [] if b.get("status") == "failed"]
-    out = db.get_applications(user["id"], application_id)[0]
+    out = (await asyncio.to_thread(db.get_applications, user["id"], application_id))[0]
     out["warnings"] = [f"No free slot was found for '{b['title']}' before its deadline." for b in failed]
+    runner.log.info("[stage] user %s %s: read %.1fs, calendar+model %.1fs, save %.1fs, total %.1fs", user["id"], stage,
+                    t_tools - t_start, t_save - t_tools, time.time() - t_save, time.time() - t_start)
     return out
 
 
