@@ -7,7 +7,7 @@ const CATEGORIES = ["internship", "spring_week"];
 
 export default function Find() {
   const [profile, setProfile] = useState(null);
-  const [query, setQuery] = useState("Find spring weeks and internships for me.");
+  const [query, setQuery] = useState("");
   const [cats, setCats] = useState(["internship", "spring_week"]);
   const [run, setRun] = useState({ phase: "idle" });
 
@@ -69,7 +69,7 @@ export default function Find() {
           <div className="chips" role="group" aria-label="Types of opportunity">
             {CATEGORIES.map((c) => (
               <button type="button" key={c} className={`chip ${cats.includes(c) ? "chip-on" : ""}`} aria-pressed={cats.includes(c)} onClick={() => toggle(c)}>
-                {c.replace("_", " ")}
+                {cats.includes(c) && <span className="chip-tick" aria-hidden="true">✓</span>}{c.replace("_", " ")}
               </button>
             ))}
           </div>
