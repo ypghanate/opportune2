@@ -123,13 +123,25 @@ CREATE TABLE IF NOT EXISTS planner_state (
     concerns TEXT,
     mode TEXT
 );
+-- What each student has used today (one row per student per UK day), and the Stripe events already applied.
+CREATE TABLE IF NOT EXISTS usage (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+);
+CREATE TABLE IF NOT EXISTS stripe_events (
+    id TEXT PRIMARY KEY,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 CREATE INDEX IF NOT EXISTS idx_blocks_app ON blocks(application_id, status);
 CREATE INDEX IF NOT EXISTS idx_blocks_user_start ON blocks(user_id, start_at);
 """
 
 
 # Columns added after the first release: a database created earlier gets them on the next start.
-NEW_COLUMNS = {"blocks": [("resource_url", "TEXT"), ("resource_label", "TEXT"), ("note", "TEXT")], "applications": [("field", "TEXT")], "profiles": [("cv_blob", "BLOB")]}
+NEW_COLUMNS = {"blocks": [("resource_url", "TEXT"), ("resource_label", "TEXT"), ("note", "TEXT")], "applications": [("field", "TEXT")], "profiles": [("cv_blob", "BLOB")],
+               "users": [("plan", "TEXT"), ("trial_ends_at", "TEXT"), ("paid_until", "TEXT"), ("stripe_customer_id", "TEXT"), ("stripe_payment_intent", "TEXT")]}
 
 
 def _add_missing_columns(c):
@@ -314,6 +326,58 @@ def get_user_by_email(email: str):
 def get_user(user_id: int):
     with conn() as c:
         return c.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+
+# ---- plan and daily use ----
+def get_billing(user_id: int) -> dict:
+    with conn() as c:
+        row = c.execute("SELECT plan, trial_ends_at, paid_until, stripe_customer_id, stripe_payment_intent FROM users WHERE id = ?", (user_id,)).fetchone()
+    return dict(row) if row else {}
+
+
+def start_trial(user_id: int, ends_at: str) -> None:
+    """Gives a student their trial the first time it is looked at (new sign-ups and students from before plans existed)."""
+    with conn() as c:
+        c.execute("UPDATE users SET trial_ends_at = ? WHERE id = ? AND trial_ends_at IS NULL", (ends_at, user_id))
+
+
+def set_paid(user_id: int, plan: str, paid_until: str, customer: str | None, payment_intent: str | None) -> None:
+    with conn() as c:
+        c.execute("UPDATE users SET plan = ?, paid_until = ?, stripe_customer_id = COALESCE(?, stripe_customer_id), "
+                  "stripe_payment_intent = COALESCE(?, stripe_payment_intent) WHERE id = ?", (plan, paid_until, customer, payment_intent, user_id))
+
+
+def end_paid_plan(payment_intent: str, now_iso: str) -> int:
+    """A refund: the plan bought with that payment stops now. Returns how many students it changed."""
+    with conn() as c:
+        cur = c.execute("UPDATE users SET paid_until = ?, plan = 'expired' WHERE stripe_payment_intent = ?", (now_iso, payment_intent))
+        return cur.rowcount or 0
+
+
+def used_on(user_id: int, day: str) -> int:
+    with conn() as c:
+        row = c.execute("SELECT count FROM usage WHERE user_id = ? AND day = ?", (user_id, day)).fetchone()
+    return row["count"] if row else 0
+
+
+def use_add(user_id: int, day: str, delta: int = 1) -> int:
+    """Adds to today's count and returns the new total (never below zero)."""
+    with conn() as c:
+        c.execute("INSERT INTO usage(user_id, day, count) VALUES (?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET count = usage.count + ?",
+                  (user_id, day, max(delta, 0), delta))
+        c.execute("UPDATE usage SET count = 0 WHERE user_id = ? AND day = ? AND count < 0", (user_id, day))
+        row = c.execute("SELECT count FROM usage WHERE user_id = ? AND day = ?", (user_id, day)).fetchone()
+    return row["count"]
+
+
+def first_time_event(event_id: str) -> bool:
+    """True the first time a Stripe event is seen, False for a retry of the same event."""
+    with conn() as c:
+        before = c.execute("SELECT 1 FROM stripe_events WHERE id = ?", (event_id,)).fetchone()
+        if before:
+            return False
+        c.execute("INSERT OR IGNORE INTO stripe_events(id) VALUES (?)", (event_id,))
+    return True
 
 
 # ---- profile ----

@@ -422,6 +422,9 @@ async def tick(user_id: int, force: bool = False, follow_up: bool = False) -> di
     profile, _ = db.get_profile(user_id)
     if not force and not profile.get("autopilot", True):
         return {"skipped": "autopilot is off"}
+    import billing  # here, not at the top: keeps this module free of the payment code
+    if billing.is_expired(user_id):  # no trial and no plan: the background agent costs money, so it stops
+        return {"skipped": "plan ended"}
     lock = _locks.setdefault(user_id, asyncio.Lock())
     if lock.locked():
         return {"skipped": "already running"}

@@ -96,5 +96,7 @@ export const api = {
   runAgent: () => (markAgentRun(), request)("/api/agent/run", { method: "POST" }).then(changed),
   applications: () => request("/api/applications"),
   changeStage: (id, form) => request(`/api/applications/${id}/stage`, { method: "POST", form }).then(changed),
+  billing: () => request("/api/billing"),
+  checkout: (plan) => request("/api/billing/checkout", { method: "POST", json: { plan } }),
   approve: (ids) => request("/api/opportunities/approve", { method: "POST", json: ids }).then(changed),
 };

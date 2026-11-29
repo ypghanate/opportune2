@@ -21,6 +21,7 @@ from typing import Literal
 _bg: set = set()  # keeps follow-up tasks alive until they finish
 
 import autopilot
+import billing
 import planner
 import calendar_api
 import db
@@ -49,6 +50,11 @@ def _warm_up():
         runner.log.info("[warm] tool code loaded in %.1fs", time.time() - t0)
     except Exception as e:  # not needed to run: the first real call just loads it then
         runner.log.warning("[warm] skipped: %s", e)
+
+
+@asynccontextmanager
+async def _nothing():
+    yield
 
 
 @asynccontextmanager
@@ -286,13 +292,12 @@ async def search(body: SearchIn, user=Depends(current_user)):
         raise HTTPException(503, f"The server is missing {' and '.join(missing)} in backend/.env")
     if runner.active_run_for(user["id"]):
         raise HTTPException(409, "A search is already running. Wait for it to finish")
-    if db.runs_today(user["id"]) >= config.MAX_RUNS_PER_DAY:
-        raise HTTPException(429, f"You can run the agent {config.MAX_RUNS_PER_DAY} times per day. Try again tomorrow")
 
     if body.query.strip():
         db.log_action(user["id"], "search_prompt", body.query.strip()[:300])  # the background searches reuse it
     try:
-        result = await runner.search(user["id"], profile, cv_path, body.query.strip(), cats)
+        async with billing.spend(user["id"]):
+            result = await runner.search(user["id"], profile, cv_path, body.query.strip(), cats)
     except RuntimeError as e:
         raise HTTPException(502, str(e))
     known = {r["key"] for r in db.get_opportunities(user["id"])}
@@ -339,7 +344,10 @@ async def approve(ids: list[int], user=Depends(current_user)):
         raise HTTPException(400, "Approve at most 25 at a time")
     progress.clear(user["id"], "plan")
     try:
-        results, booked, _ = await autopilot.plan_opportunities(user["id"], rows)
+        async with billing.spend(user["id"]):
+            results, booked, _ = await autopilot.plan_opportunities(user["id"], rows)
+    except HTTPException:
+        raise
     except Exception as e:
         runner.log.exception("Planning failed")
         raise HTTPException(502, f"Could not plan these in your calendar: {runner.describe(e)}")
@@ -387,8 +395,11 @@ async def checkin(block_id: int, body: CheckinIn, user=Depends(current_user)):
     if not due:
         raise HTTPException(404, "That block is not waiting for an answer")
     try:
-        async with runner.tool_session(user["id"]) as call:
-            res = (await call("rebook_missed_blocks", {"blocks": [due]}) or [{}])[0]
+        async with billing.spend(user["id"]):
+            async with runner.tool_session(user["id"]) as call:
+                res = (await call("rebook_missed_blocks", {"blocks": [due]}) or [{}])[0]
+    except HTTPException:
+        raise
     except Exception as e:
         runner.log.exception("Reschedule failed")
         raise HTTPException(502, f"Could not rebook it: {runner.describe(e)}")
@@ -477,7 +488,8 @@ async def run_agent_now(user=Depends(current_user)):
     if not db.get_google_token(user["id"]):
         raise HTTPException(400, "Connect your Google account on the Profile page first")
     db.log_action(user["id"], "search_prompt", db.last_search_prompt(user["id"]) or "Find new spring weeks and internships for me.")  # running the agent counts as a search
-    done = await autopilot.tick(user["id"], force=True)
+    async with billing.spend(user["id"]):
+        done = await autopilot.tick(user["id"], force=True)
     return {"done": done}
 
 
@@ -546,17 +558,20 @@ async def change_stage(
     if shot_path:
         args["screenshot_path"] = str(shot_path)
     t_tools = time.time()
+    counted = stage in ("applied", "oa", "interview", "assessment_centre")  # these book time (and may read a screenshot); the rest are free
     try:
-        result = await runner.change_stage(user["id"], args)
-    except Exception as e:
-        runner.log.exception("Stage change failed")
-        raise HTTPException(502, f"Could not update the stage: {runner.describe(e)}")
+        async with (billing.spend(user["id"]) if counted else _nothing()):
+            try:
+                result = await runner.change_stage(user["id"], args)
+            except Exception as e:
+                runner.log.exception("Stage change failed")
+                raise HTTPException(502, f"Could not update the stage: {runner.describe(e)}")
+            if result.get("error"):
+                raise HTTPException(422, result["error"])  # a failed change is not counted
     finally:
         if shot_path:
             shot_path.unlink(missing_ok=True)  # the screenshot is only needed to read it
 
-    if result.get("error"):
-        raise HTTPException(422, result["error"])
     t_save = time.time()
     facts = result.get("extracted") or {}
 
@@ -604,6 +619,46 @@ async def calendar_events(start: str, end: str, user=Depends(current_user)):
         runner.log.exception("Calendar read failed")
         raise HTTPException(502, f"Could not read your Google Calendar: {runner.describe(err)}")
     return {"events": events}
+
+
+
+
+# ---------------------------------------------------------------- plans and payment
+@app.get("/api/billing")
+async def my_plan(user=Depends(current_user)):
+    return await asyncio.to_thread(billing.status, user["id"])
+
+
+class CheckoutIn(BaseModel):
+    plan: str
+
+
+@app.post("/api/billing/checkout")
+async def checkout(body: CheckoutIn, user=Depends(current_user)):
+    """The Stripe page for Pro or Max. The browser is sent there; the plan only changes when Stripe's webhook arrives."""
+    try:
+        url = await asyncio.to_thread(billing.create_checkout, user, body.plan)
+    except HTTPException:
+        raise
+    except Exception as e:
+        runner.log.exception("Stripe checkout failed")
+        raise HTTPException(502, f"Could not start the payment: {type(e).__name__}")
+    return {"url": url}
+
+
+@app.post("/api/stripe/webhook")
+async def stripe_webhook(request: Request):
+    """Stripe tells us a payment happened. The signature proves it really came from Stripe."""
+    payload = await request.body()
+    try:
+        what = await asyncio.to_thread(billing.handle_event, payload, request.headers.get("stripe-signature", ""))
+    except HTTPException:
+        raise
+    except Exception:
+        runner.log.exception("Stripe webhook failed")
+        raise HTTPException(500, "Could not apply the event")  # Stripe retries on an error
+    runner.log.info("[stripe] %s", what)
+    return {"ok": True}
 
 
 # Serve the built frontend in production (cd frontend && npm run build)

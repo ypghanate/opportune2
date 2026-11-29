@@ -14,6 +14,8 @@ export default function Profile() {
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [plan, setPlan] = useState(null);
+  const [paying, setPaying] = useState("");
   const fileRef = useRef(null);
   const { meta } = useMeta();
 
@@ -31,6 +33,36 @@ export default function Profile() {
       .catch((e) => setMsg({ ok: false, text: e.message }))
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => { api.billing().then(setPlan).catch(() => {}); }, []);
+
+  // Stripe sends the browser back here as #/profile?paid=1 (or =0 if they backed out). The plan itself is changed by Stripe's
+  // message to the server, which can take a few seconds, so look again a couple of times.
+  useEffect(() => {
+    const q = new URLSearchParams(location.hash.split("?")[1] || "");
+    if (!q.has("paid")) return;
+    if (q.get("paid") === "1") {
+      setMsg({ ok: true, text: "Thank you! Your payment is going through. Your plan updates in a few seconds." });
+      let n = 0;
+      const t = setInterval(() => { api.billing().then(setPlan).catch(() => {}); if (++n >= 5) clearInterval(t); }, 3000);
+      history.replaceState(null, "", "#/profile");
+      return () => clearInterval(t);
+    }
+    setMsg({ ok: false, text: "Payment cancelled. You have not been charged." });
+    history.replaceState(null, "", "#/profile");
+  }, []);
+
+  async function buy(which) {
+    setPaying(which);
+    setMsg(null);
+    try {
+      const { url } = await api.checkout(which);
+      location.href = url;
+    } catch (err) {
+      setMsg({ ok: false, text: err.message });
+      setPaying("");
+    }
+  }
 
   // Google sends the browser back here as #/profile?google=connected (or =error&reason=...).
   useEffect(() => {
@@ -115,6 +147,39 @@ export default function Profile() {
           The server is saving your data on a temporary disk, so your CV, profile and applications are erased whenever it restarts.
           Set DATABASE_URL on the backend to a Postgres database to keep them.
         </p>
+      )}
+      {plan && (
+        <section className="form-card wide plan-card" aria-label="Your plan">
+          <div className="plan-top">
+            <div>
+              <h2>Your plan: {plan.plan === "trial" ? "Free trial" : plan.label}</h2>
+              <p className="muted">
+                {plan.plan === "trial" && `${plan.trial_days_left} ${plan.trial_days_left === 1 ? "day" : "days"} left of your free trial. Everything is included.`}
+                {plan.plan === "expired" && "Your free trial has ended. Choose a plan to keep searching and planning."}
+                {(plan.plan === "pro" || plan.plan === "max") && `Active until ${new Date(plan.paid_until).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}.`}
+              </p>
+            </div>
+            {plan.plan !== "expired" && <span className="tag tag-ok">{plan.used_today} of {plan.limit} used today</span>}
+          </div>
+          {plan.plan !== "max" && (
+            <div className="plan-options">
+              {plan.plan !== "pro" && (
+                <div className="plan-option">
+                  <strong>Pro · £{plan.prices.pro}</strong>
+                  <p className="muted">One payment for a year. 20 actions a day: searches, planning, stage updates and rebooking.</p>
+                  <button type="button" className="pill pill-solid" disabled={!plan.checkout_ready || !!paying} onClick={() => buy("pro")}>{paying === "pro" ? "Opening Stripe…" : "Choose Pro"}</button>
+                </div>
+              )}
+              <div className="plan-option">
+                <strong>Max · £{plan.prices.max}</strong>
+                <p className="muted">One payment for a year. No daily limit in normal use, for heavy application seasons.</p>
+                <button type="button" className="pill pill-solid" disabled={!plan.checkout_ready || !!paying} onClick={() => buy("max")}>{paying === "max" ? "Opening Stripe…" : "Choose Max"}</button>
+              </div>
+            </div>
+          )}
+          {!plan.checkout_ready && plan.plan !== "max" && <p className="muted">Payments are not switched on yet.</p>}
+          <p className="muted plan-fine">Paid once, no subscription. Payments are handled by Stripe, so your card details never reach Opportune. Counted: a search, planning, a stage update that books time, and rebooking. Not counted: looking around, the calendar, or the background agent.</p>
+        </section>
       )}
       <form className="form-card wide" onSubmit={save} noValidate>
         <div className="grid-2">

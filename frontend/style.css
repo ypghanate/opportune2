@@ -475,3 +475,16 @@ a.dh-stat:hover { outline: 1px solid var(--accent); }
   .agent-card.main h3 { font-size: 1.35rem; }
   .agent-card.soon { grid-column: 1 / -1; }
 }
+
+/* plans */
+.dh-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.plan-chip { font-size: .82rem; padding: 6px 12px; border-radius: 999px; background: var(--pill); color: var(--muted); text-decoration: none; border: 1px solid transparent; }
+.plan-chip:hover { border-color: var(--accent); color: var(--text); }
+.plan-chip-warn { color: #f5c26b; border-color: rgba(245,194,107,.4); }
+.plan-card { margin-bottom: 18px; }
+.plan-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.plan-top h2 { margin: 0 0 4px; font-size: 1.15rem; }
+.plan-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 14px; }
+.plan-option { border: 1px solid var(--panel); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.plan-option p { margin: 0; flex: 1; }
+.plan-fine { font-size: .8rem; margin-top: 14px; }

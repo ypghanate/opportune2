@@ -8,11 +8,13 @@ export default function DashHeader({ path }) {
   const [profile, setProfile] = useState(null);
   const [opps, setOpps] = useState(null);
   const [apps, setApps] = useState(null);
+  const [plan, setPlan] = useState(null);
 
   const load = useCallback(() => {
     api.getProfile().then(setProfile).catch(() => {});
     api.opportunities().then(setOpps).catch(() => {});
     api.applications().then(setApps).catch(() => {});
+    api.billing().then(setPlan).catch(() => {});
   }, []);
 
   useEffect(load, [load, path]);
@@ -46,7 +48,16 @@ export default function DashHeader({ path }) {
             <p className="dh-kicker">Dashboard</p>
             <h2 className="dh-title">{first ? `Welcome back, ${first}` : "Welcome back"}</h2>
           </div>
-          <a className="pill pill-solid" href="#/find">Run the agent</a>
+          <div className="dh-actions">
+            {plan && (
+              <a className={`plan-chip ${plan.plan === "expired" || plan.left_today === 0 ? "plan-chip-warn" : ""}`} href="#/profile" title="Your plan. Searches, planning and stage changes use one each.">
+                {plan.plan === "expired"
+                  ? "Trial ended · choose a plan"
+                  : `${plan.used_today} of ${plan.limit} today · ${plan.plan === "trial" ? `trial, ${plan.trial_days_left} ${plan.trial_days_left === 1 ? "day" : "days"} left` : plan.label}`}
+              </a>
+            )}
+            <a className="pill pill-solid" href="#/find">Run the agent</a>
+          </div>
         </div>
 
         <div className="dh-stats">
