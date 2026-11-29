@@ -36,12 +36,29 @@ CATEGORIES = ["internship", "spring_week"]
 MAX_CV_BYTES = 8 * 1024 * 1024  # the frontend says 8 MB
 
 
+def _warm_up():
+    """The search and calendar code (the model client, Google's libraries, the CV readers) takes 20 seconds or more to load on
+    the small free server. Loading it once at start-up, in the background, keeps that wait away from the first search or
+    stage change after a restart."""
+    t0 = time.time()
+    try:
+        import server  # noqa: F401
+        from google.auth.credentials import AnonymousCredentials
+        from googleapiclient.discovery import build
+        build("calendar", "v3", credentials=AnonymousCredentials(), cache_discovery=False)  # builds Google's client once, offline
+        runner.log.info("[warm] tool code loaded in %.1fs", time.time() - t0)
+    except Exception as e:  # not needed to run: the first real call just loads it then
+        runner.log.warning("[warm] skipped: %s", e)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init()
     loop = asyncio.create_task(autopilot.run_forever())  # the agent working in the background
+    warm = asyncio.create_task(asyncio.to_thread(_warm_up))  # load the heavy tool code now, not on someone's first click
     yield
     loop.cancel()
+    warm.cancel()
 
 
 app = FastAPI(title="Opportune", lifespan=lifespan)
