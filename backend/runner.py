@@ -306,11 +306,36 @@ async def search(user_id: int, profile: dict, cv_path: str, query: str, categori
         db.finish_run(run.id, run.status)
 
 
-async def _call(user_id: int, name: str, args: dict):
-    """Starts the tool server for this user, calls one tool and returns its result."""
-    async with _mcp_tools(user_id) as all_tools:
-        tool = next(t for t in all_tools if t.name == name)
-        return await tool.ainvoke(args)
+def _items(out) -> list[dict]:
+    """A tool's answer as a list of dicts, the same shape the tool server used to hand back."""
+    if isinstance(out, dict):
+        return [out]
+    return [d for d in (out or []) if isinstance(d, dict)]
+
+
+@asynccontextmanager
+async def _direct(user_id: int):
+    """Runs the calendar tools inside this process with this user's Google token: `await call(name, args)`.
+    Starting them as a separate program meant loading the whole tool server again on every call, which on the small
+    free server used up its CPU for tens of seconds and slowed every other request down while it did."""
+    import server as tools
+    loop = asyncio.get_running_loop()
+    try:
+        token_json = await loop.run_in_executor(None, google_oauth.fresh_token_json, user_id)
+    except Exception:
+        raise RuntimeError("Google access expired or was removed. Reconnect Google on your Profile page")
+    if not token_json:
+        raise RuntimeError("Connect your Google account on your Profile page first")
+
+    async def call(name: str, args: dict) -> list[dict]:
+        t1, t2 = progress.USER.set(user_id), tools.TOKEN.set(token_json)
+        try:
+            return _items(await getattr(tools, name)(**args))
+        finally:
+            progress.USER.reset(t1)
+            tools.TOKEN.reset(t2)
+
+    yield call
 
 
 async def plan(user_id: int, items: list[dict]) -> list[dict]:
@@ -363,16 +388,12 @@ async def change_stage(user_id: int, args: dict) -> dict:
 
 async def reschedule(user_id: int, items: list[dict]) -> list[dict]:
     """schedule_application_with_llm: books blocks again, for work the student did not get to."""
-    return extract_items(await _call(user_id, "schedule_application_with_llm", {"items": items}))
+    async with _direct(user_id) as call:
+        return await call("schedule_application_with_llm", {"items": items})
 
 
 @asynccontextmanager
 async def tool_session(user_id: int):
-    """One tool server for several calls: `await call(name, args)` returns the tool's answer as a list of dicts."""
-    async with _mcp_tools(user_id) as all_tools:
-        by_name = {t.name: t for t in all_tools}
-
-        async def call(name: str, args: dict) -> list[dict]:
-            return extract_items(await by_name[name].ainvoke(args))
-
+    """Several calls for one user: `await call(name, args)` returns the tool's answer as a list of dicts."""
+    async with _direct(user_id) as call:
         yield call

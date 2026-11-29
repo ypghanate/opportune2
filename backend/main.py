@@ -468,6 +468,9 @@ def list_applications(user=Depends(current_user)):
     return db.get_applications(user["id"])
 
 
+SHOT_ONLY_STAGES = ("oa", "interview", "assessment_centre")  # the details come from a screenshot of the employer's email, never from typing
+
+
 @app.post("/api/applications/{application_id}/stage")
 async def change_stage(
     application_id: int,
@@ -490,10 +493,10 @@ async def change_stage(
     if not db.get_google_token(user["id"]):
         raise HTTPException(400, "Connect your Google account on the Profile page first")
 
-    if stage == "oa" and not (screenshot is not None and screenshot.filename):
-        raise HTTPException(422, "Add a screenshot of the employer's email. I read the deadline from it.")
-    if stage == "oa":
-        deadline = start_time = ""  # typed details are ignored for an online assessment
+    if stage in SHOT_ONLY_STAGES and not (screenshot is not None and screenshot.filename):
+        raise HTTPException(422, "Add a screenshot of the employer's email. I read the date and time from it.")
+    if stage in SHOT_ONLY_STAGES:
+        deadline = start_time = ""  # nothing is typed for these stages: the email is the only source
         duration_minutes = None
 
     shot_path = None
@@ -511,7 +514,7 @@ async def change_stage(
 
     args = {
         "application": {"id": current["id"], "company": current["company"], "title": current["title"], "url": current["url"],
-                        "colour_id": current["colour_id"], "field": current.get("field")},
+                        "colour_id": current["colour_id"], "field": current.get("field"), "stage": current.get("stage")},
         "new_stage": stage,
         "blocks": _blocks_for_tool(current),
     }

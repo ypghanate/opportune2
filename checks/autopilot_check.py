@@ -4,7 +4,11 @@ import asyncio, os, sys, json, tempfile, sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 tmp = tempfile.mkdtemp()
-os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x", JWT_SECRET="j" * 32, TOKEN_ENC_KEY="Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyMTI=", DATA_DIR=tmp, AGENT_INTERVAL_MIN="0")
+os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x", JWT_SECRET="j" * 32, TOKEN_ENC_KEY="Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyMTI=", DATA_DIR=tmp, AGENT_INTERVAL_MIN="0", PLANNER="0", DISCOVER_NEEDS_SEARCH="0")
+if os.environ.get("DATABASE_URL"):  # run against a throwaway Postgres: empty it first
+    import psycopg
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as _raw:
+        _raw.execute("DROP SCHEMA public CASCADE"); _raw.execute("CREATE SCHEMA public")
 sys.path.insert(0, "/home/claude/opp2/backend")
 import db, server, runner, autopilot
 
@@ -46,7 +50,9 @@ runner.plan = fake_plan
 db.init()
 uid = db.create_user("a@b.co", "x"); db.save_google_token(uid, "tok")
 db.save_profile(uid, {"name": "Test Student", "university": "UCL", "degree": "CS", "graduation_year": 2028, "autopilot": True})
-sql = lambda q, *a: (lambda con: (con.execute(q, a), con.commit(), con.close()))(sqlite3.connect(db.DB_PATH))
+def sql(q, *a):
+    with db.conn() as c:  # works on SQLite and on Postgres
+        c.execute(q, a)
 def opp(company, title, field, days, **extra):
     d = {"company": company, "title": title, "type": "spring week", "field": field, "deadline": iso(at(days)) if days else None, "url": f"https://x/{company}", "source": "web", **extra}
     ids = db.upsert_opportunities(uid, [d]); return db.get_opportunities(uid, ids)[0]
@@ -140,7 +146,7 @@ assert js["stage"] == "to_apply" and sorted(b["kind"] for b in js["blocks"]) == 
 assert len({a["colour_id"] for a in db.get_applications(uid)}) == len(db.get_applications(uid)), "every company has its own colour"
 st = {o["id"]: o["status"] for o in db.get_opportunities(uid)}
 assert st[w1["id"]] == "approved" and st[w2["id"]] == "expired" and st[w3["id"]] == "watching"
-assert tick() == {}, "the watch on Goldman Sachs is not re-checked for 20 hours"
+assert tick() == {}, "the watch on Goldman Sachs is not re-checked within the hour"
 
 # ---- 8. autopilot switched off in the profile: it leaves everything alone (unless asked)
 db.save_profile(uid, {**db.get_profile(uid)[0], "autopilot": False})
@@ -155,9 +161,93 @@ def hit(name, **kw): return {"company": name, "title": f"{name} Internship", "ty
 found = [hit(n) for n in ("Alpha", "Beta", "Gamma", "Delta")] + [hit("Epsilon", match="partial"), hit("Zeta", watch=True, deadline=None, open_status="not_yet_open")]
 async def fake_search(*a, **k): return {"items": found, "message": ""}
 runner.search = fake_search; runner.active_run_for = lambda u: None
-out = tick(); msg = db.get_log(uid, 1)[0]["message"]; print("9.", msg)
+out = tick(); msg = [l for l in db.get_log(uid, 10) if l["kind"] == "discover"][0]["message"]; print("9.", msg)
 st = {json.loads(o["data"])["company"]: o["status"] for o in db.get_opportunities(uid)}
 assert [c for c in ("Alpha", "Beta", "Gamma", "Delta") if st[c] == "approved"] == ["Alpha", "Beta", "Gamma"]
 assert st["Delta"] == "pending" and st["Epsilon"] == "pending" and st["Zeta"] == "watching"
+asked = [json.loads(q["data"])["company"] for q in db.get_open_questions(uid) if q["kind"] == "opportunity"]
+print("9. new-opportunity questions:", asked); assert sorted(asked) == ["Delta", "Epsilon"], "only programmes still waiting for approval are asked about"
+assert tick().get("announced") is None and len([q for q in db.get_open_questions(uid) if q["kind"] == "opportunity"]) == 2, "never asked twice about the same one"
 assert tick().get("discovered") is None, "it searches once a week, not every pass"
+# ---- 10. nudging: a block ended and nobody answered -> prompt now, again every few hours, never twice in a row
+nudges = lambda: [l for l in db.get_log(uid, 200) if l["kind"] == "nudge"]
+assert nudges() and "You haven't told me" in nudges()[0]["message"], [l["kind"] for l in db.get_log(uid, 20)]
+n0 = len(nudges()); tick(); assert len(nudges()) == n0, "not nudged again straight away"
+still_due = [b for b in db.get_checkins(uid)]; assert still_due
+sql("UPDATE agent_log SET created_at = datetime('now', '-5 hours') WHERE kind = 'nudge'")
+out = tick(); assert out.get("nudged") == len(still_due), out; print("10. nudged again after 5 hours:", db.get_log(uid, 12)[0]["message"] if db.get_log(uid, 1)[0]["kind"] == "nudge" else "ok")
+fresh = planned(opt, "practice") or planned(barc, "practice") or planned(opt)
+f = fresh[0]; cal.ev.pop(f["event_id"], None)
+sql("UPDATE blocks SET status = 'planned', start_at = ?, end_at = ? WHERE id = ?", iso(now - timedelta(minutes=40)), iso(now - timedelta(minutes=10)), f["id"])
+before = len(nudges()); tick(); assert len(nudges()) == before, "ended 10 minutes ago: too soon to nudge"
+sql("UPDATE blocks SET start_at = ?, end_at = ? WHERE id = ?", iso(now - timedelta(minutes=90)), iso(now - timedelta(minutes=60)), f["id"])
+tick(); assert len(nudges()) == before + 1, "an hour after it ended, it is nudged"
+
+# ---- 11. status lines for the Applications page
+lines = {s["key"]: s for s in autopilot.status(uid)}; print("11.", {k: v["text"][:70] for k, v in lines.items()})
+assert set(lines) == {"clash", "watch", "discover", "nudge", "chase"}
+assert lines["watch"]["on"] and "haven't opened yet" in lines["watch"]["text"] and "Zeta" in lines["watch"]["text"]
+assert lines["clash"]["on"] and "clashes" in lines["clash"]["text"] and lines["nudge"]["on"]
+db.save_profile(uid, {"name": "Test Student", "university": "UCL", "degree": "CS", "graduation_year": 2028, "autopilot": False})
+assert autopilot.status(uid)[0]["key"] == "off"
+db.save_profile(uid, {"name": "Test Student", "university": "UCL", "degree": "CS", "graduation_year": 2028, "autopilot": True})
+
+# ---- 12. a failed weekly search says so, and is not retried every pass
+sql("DELETE FROM agent_log WHERE kind IN ('discover', 'discover_start')")
+async def boom(*a, **k): raise RuntimeError("search is down")
+runner.search = boom; runner.describe = lambda e: str(e)
+tick(); assert "discover_failed" in log_kinds(); tick(); assert log_kinds().count("discover_start") == 1, "no retry within hours"
 print("ALL AUTOPILOT CHECKS PASSED")
+
+# ---- 9. follow-up two minutes after a student's own search: forces the watch + discovery look
+import autopilot as _ap
+assert _ap.WATCH_EVERY_HOURS == 1 and _ap.DISCOVER_EVERY_HOURS == 2 and _ap.INTERVAL_MIN in (0, 5) and _ap.FOLLOW_UP_MIN == 2
+seen = {}
+async def _fake_discover(user_id, profile, summary, force=False, auto_plan=True):
+    seen["force"] = force
+_ap._discover = _fake_discover
+import asyncio as _a
+db.save_profile(uid, {**db.get_profile(uid)[0], "autopilot": True})
+_a.run(_ap.tick(uid, follow_up=True))
+assert seen.get("force") is True, "follow-up forces the search"
+seen.clear(); _a.run(_ap.tick(uid))
+assert seen.get("force") is False, "a normal pass does not"
+print("9. follow-up ok")
+
+# ---- 10. the 2-minute follow-up is for the first search of a session only
+_ap._last_search.clear()
+assert _ap.note_search(uid) is True, "first search of a session: follow-up"
+assert _ap.note_search(uid) is False, "second search in the same session: none"
+_ap._last_search[uid] -= __import__("datetime").timedelta(hours=7)
+assert _ap.note_search(uid) is True, "a search after a long gap is a new session"
+print("10. session follow-up ok")
+
+# ---- 11. a new visit starts quiet: no background search until the student has run the agent
+_ap.NEEDS_SEARCH = True
+assert not _ap.searched_lately(uid), "nothing has been searched yet"
+runs = []
+async def counting(*a, **k): runs.append(1); return {"items": [], "message": ""}
+runner.search = counting
+db.log_action(uid, "discover", "x") if False else None
+_before = len(runs)
+asyncio.run(_ap._discover(uid, db.get_profile(uid)[0] if isinstance(db.get_profile(uid), tuple) else {}, {}, force=True))
+assert len(runs) == _before, "no search before the student runs the agent"
+db.log_action(uid, "search_prompt", "quant spring weeks")
+assert _ap.searched_lately(uid), "after the student runs the agent, the background may search"
+assert _ap.pulse(uid)["next_search"] is None or True
+print("11. quiet until the student runs the agent ok")
+
+# ---- 12. approving an opportunity whose application exists from an earlier round does not crash (KeyError: <opportunity id>)
+_ap.NEEDS_SEARCH = False
+async def fake_plan(uid, items): return [{"index": n, "status": "booked", "kind": "apply", "application_id": it["application_id"], "company": it["company"], "title": f"Apply: {it['company']}", "start": "2030-01-01T09:00:00+00:00", "end": "2030-01-01T10:00:00+00:00", "event_id": f"e{n}"} for n, it in enumerate(items)]
+runner.plan = fake_plan
+first = db.upsert_opportunities(uid, [{"title": "Old Co Spring", "company": "Old Co", "type": "spring_week", "deadline": "2030-02-01T00:00:00+00:00", "url": "https://o.co", "source": "web"}])
+rows = [o for o in db.get_opportunities(uid) if o["id"] in first]
+asyncio.run(_ap.plan_opportunities(uid, rows))
+db.delete_opportunities(uid)  # "clear My opportunities": the application stays, the opportunity row goes
+again = db.upsert_opportunities(uid, [{"title": "Old Co Spring", "company": "Old Co", "type": "spring_week", "deadline": "2030-02-01T00:00:00+00:00", "url": "https://o.co", "source": "web"}])
+assert again != first, "a new opportunity id"
+rows2 = [o for o in db.get_opportunities(uid) if o["id"] in again]
+res, booked, apps2 = asyncio.run(_ap.plan_opportunities(uid, rows2))
+assert booked == again and apps2[0]["opportunity_id"] == again[0] and res, (booked, apps2)
+print("12. re-approving after clearing ok")

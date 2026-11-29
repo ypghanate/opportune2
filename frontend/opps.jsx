@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
-import PlanLive from "./planLive.jsx";
+import PlanLive from "./planlive.jsx";
 
 const fmtDate = (s) => {
   const d = new Date(s);

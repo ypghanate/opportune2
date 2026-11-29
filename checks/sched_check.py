@@ -40,6 +40,8 @@ def report(items, results):
             lines.append(f"Could not find a valid slot for '{title}' before its deadline")
     return lines or ["No opportunities or tests with a future deadline to schedule."]
 
+server.SCHEDULER_ATTEMPTS = 3  # the eval loop itself is tested with three tries; the default is two, tested at the end
+
 def run(existing, items, proposals):
     cal = Cal(existing)
     server.get_calendar_service = lambda: cal
@@ -109,3 +111,79 @@ for label, bad, good in [("other calendar", at(2,11), at(2,16,30)), ("marked fre
 cal, res = run(world, [item("Role", at(8,12))], [[(0, at(2,15), 1.0)]])   # a calendar switched off in Google is not read
 assert start_of(cal.inserted[0]) == at(2,15); print("8: switched-off calendar ignored")
 print("ALL SCHEDULER CHECKS PASSED")
+
+# 99. the default is two model tries, and a model that errors or is too slow does not stop the booking: the code finds a valid slot
+import os as _os
+assert server.SCHEDULER_MODEL == server.FAST_MODEL and int(_os.environ.get("SCHEDULER_ATTEMPTS", "1")) == 1
+server.SCHEDULER_ATTEMPTS = 2
+cal, res = run([exam, busy], [item("Spring Week", at(10,12))], [[(0, at(2,15), 1.5)], [(0, at(2,18,10), 1.0)], [(0, at(5,16), 1.5)]])
+assert len(cal.inserted) == 1, "two bad tries, then the code books a valid slot"
+cal2 = Cal([exam, busy]); server.get_calendar_service = lambda: cal2
+async def boom(messages, schema, **kw): raise RuntimeError("model down")
+server.ask = boom
+out = asyncio.run(server.schedule_application_with_llm([item("Spring Week", at(10,12))]))
+assert len(cal2.inserted) == 1 and out[0]["status"] == "booked", out
+print("99. faster scheduler ok")
+
+# 100. a crowded calendar never leaves a practice block unbooked: the soft limits give way, the hard ones do not
+server.SCHEDULER_ATTEMPTS = 1
+async def none_ask(messages, schema, **kw): return server.ScheduleSuggestions(suggestions=[])
+server.ask = none_ask
+full = [ev(f"Busy{d}", at(d, 7, 30), at(d, 22, 30)) for d in range(0, 12)]       # every day for 12 days has no room
+cal3 = Cal(full); server.get_calendar_service = lambda: cal3
+prac = [{"title": "GSA: Figure series practice", "company": "GSA", "block_kind": "practice", "source": "web", "exact_minutes": 45,
+         "summary": f"Practice: GSA Capital · Figure series ({n}/2)", "deadline": iso(now + timedelta(days=10))} for n in (1, 2)]
+out = asyncio.run(server.schedule_application_with_llm(prac))
+assert all(r["status"] == "booked" for r in out), out
+for b in cal3.inserted:
+    st = start_of(b); assert st.date() >= (now + timedelta(days=12)).date(), "booked clear of the busy days"
+    assert 8 <= st.astimezone(server.LONDON).hour < 22
+# truly full calendar: it fails with a clear reason instead of a wrong slot
+full2 = [ev(f"Busy{d}", at(d, 7, 30), at(d, 22, 30)) for d in range(0, 33)]
+cal4 = Cal(full2); server.get_calendar_service = lambda: cal4
+out = asyncio.run(server.schedule_application_with_llm(prac[:1]))
+assert out[0]["status"] == "failed" and "no free time" in out[0]["reason"] and not cal4.inserted, out
+# the two blocks do not land on the same slot
+assert len({b["start"]["dateTime"] for b in cal3.inserted}) == 2
+print("100. crowded calendar ok")
+
+# 101. a busy calendar never piles blocks onto one day: three a day at most, spread across the days
+server.get_calendar_service = (lambda c: (lambda: c))(Cal([]))
+cal5 = Cal([]); server.get_calendar_service = lambda: cal5
+many = [{"title": f"Co{n}: Spring Week", "company": f"Co{n}", "block_kind": "apply", "source": "web", "deadline": iso(now + timedelta(days=5)),
+         "summary": f"Apply: Co{n}"} for n in range(12)]
+out = asyncio.run(server.schedule_application_with_llm(many))
+assert all(r["status"] == "booked" for r in out), [r.get("reason") for r in out if r["status"] != "booked"]
+from collections import Counter as _C
+per = _C(start_of(b).astimezone(server.LONDON).date() for b in cal5.inserted)
+assert max(per.values()) <= 3, per
+assert len(per) >= 4, "spread over several days"
+# a thirteenth block that would need a fourth on a day is refused, not piled on
+cal6 = Cal([]); server.get_calendar_service = lambda: cal6
+out = asyncio.run(server.schedule_application_with_llm(many + [dict(many[0], title="Extra: Spring Week", company="Extra", summary="Apply: Extra")] * 4))
+per = _C(start_of(b).astimezone(server.LONDON).date() for b in cal6.inserted)
+assert max(per.values()) <= 3, per
+print("101. never more than three a day ok", dict(per))
+
+# 102. two plans for the SAME calendar at the same moment must not book the same slot (this happened: three practice blocks at 8am)
+class SharedCal(Cal):
+    def insert(s, calendarId, body):
+        r = Cal.insert(s, calendarId, body)
+        s.existing.append({**body, "id": f"n{len(s.inserted)}"})  # what is written is what the next read sees
+        return r
+shared = SharedCal([]); server.get_calendar_service = lambda: shared
+server._CAL_LOCKS.clear(); server._CAL_OWNER.clear()
+async def slow_ask(messages, schema, **kw):
+    await asyncio.sleep(0.2)  # both plans are "thinking" at the same time
+    return server.ScheduleSuggestions(suggestions=[server.SlotSuggestion(opportunity_index=0, start_time=iso(at(2, 8)), duration_hours=0.75, reason="r")])
+server.ask = slow_ask
+def prac_item(name):
+    return {"title": f"Practice: {name}", "company": name, "block_kind": "practice", "source": "web", "deadline": iso(now + timedelta(days=9)), "summary": f"Practice: {name} 1/2"}
+async def both():
+    return await asyncio.gather(server.schedule_application_with_llm([prac_item("A")]), server.schedule_application_with_llm([prac_item("B")]),
+                                server.schedule_application_with_llm([prac_item("C")]))
+asyncio.run(both())
+spans = sorted((start_of(b), datetime.fromisoformat(b["end"]["dateTime"]).astimezone(UTC)) for b in shared.inserted)
+assert len(spans) == 3, spans
+assert all(spans[i][1] <= spans[i + 1][0] for i in range(2)), f"overlapping blocks: {spans}"
+print("102. simultaneous plans on one calendar do not overlap ok")

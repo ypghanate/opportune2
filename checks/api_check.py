@@ -3,6 +3,10 @@ import asyncio, os, sys, json, tempfile, base64, types
 from datetime import datetime, timedelta, timezone
 tmp = tempfile.mkdtemp()
 os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x", JWT_SECRET="j" * 32, TOKEN_ENC_KEY="Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyMTI=", DATA_DIR=tmp)
+if os.environ.get("DATABASE_URL"):  # run against a throwaway Postgres: empty it first
+    import psycopg
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as _raw:
+        _raw.execute("DROP SCHEMA public CASCADE"); _raw.execute("CREATE SCHEMA public")
 sys.path.insert(0, "/home/claude/opp2/backend")
 import db, server, runner
 from fastapi.testclient import TestClient
@@ -79,6 +83,8 @@ with c:
     assert not any(os.scandir(os.path.join(tmp, "screenshots", str(uid)))), "screenshot is deleted after reading"
 
     # rejects
+    typed = c.post(f"/api/applications/{a['id']}/stage", data={"stage": "oa", "deadline": "2026-12-01T17:00"}, headers=H)
+    print("oa typed only:", typed.status_code, typed.json()["detail"]); assert typed.status_code == 422 and "screenshot" in typed.json()["detail"]
     bad = c.post(f"/api/applications/{a['id']}/stage", data={"stage": "oa"}, files={"screenshot": ("x.png", b"not an image", "image/png")}, headers=H)
     assert bad.status_code == 400, bad.text
     assert c.post(f"/api/applications/{a['id']}/stage", data={"stage": "bogus"}, headers=H).status_code == 422
@@ -92,9 +98,10 @@ with c:
     # ---- check-ins: a finished block asks 'did you do it?'
     import sqlite3
     def age_block(block_id, hours=3):
-        con = sqlite3.connect(db.DB_PATH); end = now - timedelta(hours=hours)
-        cal.ev.pop(con.execute("SELECT event_id FROM blocks WHERE id = ?", (block_id,)).fetchone()[0], None)  # it is in the past now
-        con.execute("UPDATE blocks SET start_at = ?, end_at = ? WHERE id = ?", (iso(end - timedelta(minutes=45)), iso(end), block_id)); con.commit(); con.close()
+        end = now - timedelta(hours=hours)
+        with db.conn() as con:
+            cal.ev.pop(con.execute("SELECT event_id FROM blocks WHERE id = ?", (block_id,)).fetchone()[0], None)  # it is in the past now
+            con.execute("UPDATE blocks SET start_at = ?, end_at = ? WHERE id = ?", (iso(end - timedelta(minutes=45)), iso(end), block_id))
     # a fresh application for these: Barclays is at stage oa already
     d2 = {"company": "Optiver", "title": "Optiver Internship", "type": "internship", "field": "trading", "deadline": iso(at(20)), "url": "https://o", "source": "web"}
     db.upsert_opportunities(uid, [d2]); o2 = [o for o in c.get("/api/opportunities", headers=H).json() if o["company"] == "Optiver"][0]
@@ -124,7 +131,8 @@ with c:
     # a practice block that is no longer needed (the company is now at the interview stage) is just marked missed
     ap3 = [x for x in c.get("/api/applications", headers=H).json() if x["company"] == "Optiver"][0]
     pr = [b for b in ap3["blocks"] if b["kind"] == "practice" and b["status"] == "planned"][0]
-    r = c.post(f"/api/applications/{ap3['id']}/stage", data={"stage": "interview"}, headers=H); assert r.status_code == 200, r.text
+    r = c.post(f"/api/applications/{ap3['id']}/stage", data={"stage": "interview", "start_time": "2030-01-01T10:00"}, headers=H); assert r.status_code == 422, r.text  # typing a time is not enough: it must come from the email
+    r = c.post(f"/api/applications/{ap3['id']}/stage", data={"stage": "offer"}, headers=H); assert r.status_code == 200, r.text
     # the stage change removed planned blocks, and an offer closes everything
     assert [b for b in r.json()["blocks"] if b["kind"] == "practice" and b["status"] == "planned"] == []
     # ---- the agent's activity
@@ -134,7 +142,34 @@ with c:
     q = c.get("/api/agent/questions", headers=H).json(); assert len(q) == 1 and q[0]["id"] == qid
     assert c.post(f"/api/agent/log/{qid}/answer", headers=H).status_code == 200 and c.get("/api/agent/questions", headers=H).json() == []
     assert c.post(f"/api/agent/log/{qid}/answer", headers=H).status_code == 404
+    # a question from the planner: the student picks an option, and it is stored for the planner to read
+    aid = db.log_action(uid, "ask", "Do you still want Beta?", None, status="open", data={"options": ["Yes", "No"], "reason": "partial match"})
+    assert c.post(f"/api/agent/log/{aid}/answer", json={"answer": "No"}, headers=H).status_code == 200
+    assert db.recent_answers(uid) and db.recent_answers(uid)[0]["answer"] == "No"
+    # new-opportunity question: shown while the programme is pending, closed once it is approved or skipped elsewhere
+    oid = db.upsert_opportunities(uid, [{"company": "Gamma Capital", "title": "Gamma Spring Week", "type": "spring week", "field": "banking", "deadline": "2027-01-10T12:00:00+00:00",
+                                         "url": "https://x/g", "match": "strong", "open_status": "open", "source": "web"}])[0]
+    qo = db.log_action(uid, "opportunity", "New opportunity detected: Gamma Spring Week. Want me to plan it?", None, status="open", data={"opportunity_id": oid, "company": "Gamma Capital"})
+    assert [q["id"] for q in c.get("/api/agent/questions", headers=H).json()] == [qo]
+    assert c.post(f"/api/opportunities/{oid}/skip", headers=H).status_code == 200
+    assert c.get("/api/agent/questions", headers=H).json() == [], "a skipped programme is no longer asked about"
+    assert [o["status"] for o in c.get("/api/opportunities", headers=H).json() if o["id"] == oid] == ["skipped"]
+    assert c.post(f"/api/opportunities/{oid}/skip", headers=H).status_code == 404
+    db.save_planner_state(uid, assessment="Looks fine.", concerns=["Deadline soon"], mode="planner")
+    th = c.get("/api/agent/thinking", headers=H).json(); print("thinking:", th); assert th["assessment"] == "Looks fine." and th["concerns"] == ["Deadline soon"] and th["mode"] == "planner"
     r = c.post("/api/agent/run", headers=H); assert r.status_code == 200, r.text; assert c.post("/api/agent/run", headers=H).status_code == 429
     assert c.get("/api/agent/log", headers=H2).json() == [], "another student sees nothing of it"
     prof = c.get("/api/profile", headers=H).json(); assert prof.get("autopilot", True) is True
+import autopilot as _ap2
+_r = c.get("/api/agent/pulse", headers=H); assert _r.status_code == 200, _r.text
+_p = _r.json(); assert {"awake", "doing", "watching", "last_look", "next_look"} <= set(_p), _p
+_ap2.INTERVAL_MIN = 5; _ap2.loop_beat["at"] = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+assert c.get("/api/agent/pulse", headers=H).json()["awake"] is True, "awake while the loop beats"
+_ap2.loop_beat["at"] = "2020-01-01T00:00:00+00:00"
+assert c.get("/api/agent/pulse", headers=H).json()["awake"] is False, "asleep when the loop stopped"
+import server as _sv
+assert _sv._abroad("Shanghai, China") and not _sv._abroad("London, UK")
+import db as _db
+_db.log_action(1, "search_prompt", "quant trading spring weeks")
+assert _db.last_search_prompt(1) == "quant trading spring weeks" and all(l["kind"] != "search_prompt" for l in _db.get_log(1, 200)), "remembered, but never shown in the log"
 print("ALL API CHECKS PASSED")

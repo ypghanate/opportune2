@@ -87,12 +87,11 @@ bar = apps[0]["id"]
 out, a = stage(bar, "applied")
 print("applied ->", kinds(a)); assert kinds(a) == ["practice", "practice"] and a["stage"] == "applied"
 
-# OA with a typed deadline: practice replaced by one OA block that ends before the deadline
-dl = at(6, 17).replace(tzinfo=UTC)
-out, a = stage(bar, "oa", deadline=dl.strftime("%Y-%m-%dT%H:%M"), duration_minutes=60)
-oa = [b for b in a["blocks"] if b["kind"] == "oa" and b["status"] == "planned"]
-print("oa ->", kinds(a), oa[0]["start_at"]); assert kinds(a) == ["oa"] and len(oa) == 1
-assert datetime.fromisoformat(oa[0]["end_at"]) <= dl - timedelta(hours=1) and not out["deadline_assumed"]
+# OA needs a screenshot: a typed deadline alone is refused and nothing changes
+before = len(cal.events_)
+out, a = stage(bar, "oa", deadline=at(6, 17).strftime("%Y-%m-%dT%H:%M"), duration_minutes=60)
+print("oa without screenshot ->", out.get("error")); assert "screenshot" in out["error"] and len(cal.events_) == before and a["stage"] == "applied"
+dl = at(7, 18).replace(tzinfo=UTC)
 
 # OA with a screenshot and no typed deadline: the date is read from the email
 png = os.path.join(tmp, "mail.png"); open(png, "wb").write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="))
@@ -112,13 +111,18 @@ facts["value"] = None
 
 # interview with a time: the interview itself plus two prep blocks, all before it, none on top of it
 t = at(9, 15)
-out, a = stage(bar, "interview", start_time=t.strftime("%Y-%m-%dT%H:%M"), duration_minutes=45)
+out, a = stage(bar, "interview")
+assert "screenshot" in out.get("error", "").lower(), out  # nothing can be typed: without the email it is refused
+facts["value"] = server.EmailFacts(is_about_this_company=True, kind="interview", start_time=iso(t), duration_minutes=45, summary="Interview on Zoom.")
+out, a = stage(bar, "interview", screenshot_path=png)
 print("interview ->", kinds(a)); assert kinds(a) == ["interview", "interview_prep", "interview_prep"]
 inter = [b for b in a["blocks"] if b["kind"] == "interview"][0]; assert inter["start_at"][:16] == t.strftime("%Y-%m-%dT%H:%M")
 assert all(b["end_at"] <= inter["start_at"] for b in a["blocks"] if b["kind"] == "interview_prep")
 
 # interview with no time yet: prep only, flagged as assumed
-out, a = stage(m, "interview")
+facts["value"] = server.EmailFacts(is_about_this_company=True, kind="interview", summary="You will be invited to book an interview.")
+out, a = stage(m, "interview", screenshot_path=png)
+facts["value"] = None
 print("interview, no time ->", kinds(a), out["deadline_assumed"]); assert kinds(a) == ["interview_prep", "interview_prep"] and out["deadline_assumed"]
 
 # offer: everything still planned is removed from the calendar
@@ -128,9 +132,23 @@ print("offer ->", kinds(a), f"{len(cal.deleted) - gone_before} events deleted");
 
 # bad inputs
 assert "error" in asyncio.run(server.update_stage({"id": 1, "company": "X"}, "nonsense"))
-out, a = stage(m, "assessment_centre", start_time=(now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M")); assert "already passed" in out["error"]
+facts["value"] = server.EmailFacts(is_about_this_company=True, kind="assessment_centre", start_time=iso(now - timedelta(days=1)), summary="Assessment centre.")
+out, a = stage(m, "assessment_centre", screenshot_path=png); assert "already passed" in out["error"]
+facts["value"] = None
 
 # deleting all opportunities leaves the applications (foreign key SET NULL, not CASCADE)
 db.delete_opportunities(uid); assert len(db.get_applications(uid)) == 2
 # practice is not re-booked when applied is tapped twice
+# no Apply block, no practice: a company whose deadline has passed (or that has no date) gets nothing booked
+n0 = len(cal.events_)
+res = asyncio.run(server.plan_application([
+    {"company": "BNP Paribas", "title": "BNP Paribas Spring Week", "type": "spring week", "field": "banking", "deadline": iso(now - timedelta(days=2)), "application_id": 901, "colour_id": 5},
+    {"company": "Undated Co", "title": "Undated Co Internship", "type": "internship", "field": "software", "deadline": None, "application_id": 902, "colour_id": 6},
+]))
+print("closed ->", [(r["kind"], r["status"]) for r in res])
+assert len(cal.events_) == n0 and all(r["status"] == "skipped" for r in res), res
+# an Apply block that cannot be booked (deadline in 30 minutes) must not leave practice booked on its own
+res = asyncio.run(server.plan_application([{"company": "Tight Co", "title": "Tight Co Internship", "type": "internship", "field": "banking",
+                                            "deadline": iso(now + timedelta(minutes=30)), "application_id": 903, "colour_id": 7}]))
+print("no slot ->", [(r["kind"], r["status"]) for r in res]); assert not [r for r in res if r["kind"] == "practice" and r["status"] == "booked"], res
 print("ALL PLAN AND STAGE CHECKS PASSED")

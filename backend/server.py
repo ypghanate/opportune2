@@ -1810,10 +1810,10 @@ async def update_stage(application: dict, new_stage: str, deadline: str | None =
     notes: list[str] = []
     now = datetime.now(timezone.utc)
 
-    if new_stage == "oa":
+    if new_stage in ("oa", "interview", "assessment_centre"):
         if not screenshot_path:
-            return {"error": "Add a screenshot of the employer's email. I read the deadline from it, so there is nothing to type."}
-        deadline = start_time = duration_minutes = None  # an online assessment takes its details from the email only
+            return {"error": "Add a screenshot of the employer's email. I read the date and time from it, so there is nothing to type."}
+        deadline = start_time = duration_minutes = None  # these stages take their details from the email only
 
     facts = None
     if screenshot_path:
@@ -1837,7 +1837,13 @@ async def update_stage(application: dict, new_stage: str, deadline: str | None =
     future = [b for b in mine if is_future(b)]
     kept_practice = [b for b in future if b.get("kind") == "practice"]
 
-    if new_stage == "to_apply":
+    repeat = new_stage in ("oa", "interview", "assessment_centre") and application.get("stage") == new_stage
+    if repeat:
+        # Another round of the same stage ("another interview"): what is already booked for the earlier round stays,
+        # only the old preparation blocks are replaced by preparation for this new one.
+        drop = [b for b in future if b.get("kind") in ("interview_prep", "ac_prep") and b.get("kind") == {"interview": "interview_prep", "assessment_centre": "ac_prep"}.get(new_stage)]
+        notes.append(f"Added another {LABELS[new_stage].lower()}. The earlier one stays in your calendar.")
+    elif new_stage == "to_apply":
         drop = []
     elif new_stage == "applied":
         drop = [b for b in future if b.get("kind") == "apply"]
@@ -1887,7 +1893,7 @@ async def update_stage(application: dict, new_stage: str, deadline: str | None =
         else:
             target = now + timedelta(days=5)
             assumed = True
-            notes.append(f"No {label.lower()} time yet, so I booked preparation for the next few days. Add the time when you have it.")
+            notes.append(f"I could not find a {label.lower()} time in that screenshot, so I booked preparation for the next few days. Upload the email that has the time when you get it.")
         for n in range(2):
             new_items.append({**base, "block_kind": prep_kind, "title": f"{company}: {label.lower()} preparation",
                               "summary": f"{LABELS[prep_kind]}: {company} ({n + 1}/2)", "deadline": target.isoformat(),
