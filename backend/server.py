@@ -4,6 +4,7 @@ import contextvars
 import json
 import os
 import re
+from html.parser import HTMLParser
 import sys
 import time as time_module
 from collections import Counter
@@ -661,33 +662,141 @@ def _page_text(markup: str, limit: int = 3500) -> str:
     return (joined or text)[:limit]
 
 
-async def _fetch_page(url: str) -> tuple[bool, str]:
-    """(is the link alive, the text about applying on that page). Sites that block bots count as alive with no text."""
+
+# ---- the specific application link -------------------------------------------------------------------------------
+# A search result is often the employer's careers hub or a page about several programmes. The page itself usually has an
+# "Apply" button that goes to the real application (on the employer's own site or an applicant tracking system), so the
+# link the student is given is that button when it can be found and is alive.
+_ATS_HOSTS = re.compile(r"(greenhouse\.io|lever\.co|myworkdayjobs\.com|workday\.com|smartrecruiters\.com|taleo\.net|icims\.com|"
+                        r"successfactors\.(?:com|eu)|oraclecloud\.com|eightfold\.ai|avature\.net|ashbyhq\.com|jobvite\.com|"
+                        r"workable\.com|apply\.workable|brassring\.com|pinpointhq\.com|teamtailor\.com|bamboohr\.com|hirevue\.com|"
+                        r"ultipro\.com|csod\.com|jobs\.[a-z0-9-]+\.com|careers\.[a-z0-9-]+\.com/(?:job|jobs|apply))", re.I)
+_APPLY_TEXT = re.compile(r"\b(apply|application|applications|start (?:your )?application|register|submit)\b", re.I)
+_APPLY_PATH = re.compile(r"/(apply|application|applications|job|jobs|requisition|vacancy|vacancies|position|opening|jobdetail|job-details?)\b|[?&](?:jobid|reqid|requisition|gh_jid)=", re.I)
+_NOT_A_LINK = re.compile(r"(mailto:|tel:|javascript:|linkedin\.com|facebook\.com|twitter\.com|x\.com/|instagram\.com|youtube\.com|tiktok\.com|"
+                         r"privacy|cookie|terms|accessibility|sitemap|login|sign-?in|unsubscribe|\.(?:pdf|jpg|png|zip)(?:\?|$))", re.I)
+_GENERIC_LAST = {"careers", "career", "early-careers", "early-career", "earlycareers", "students", "student", "graduates", "graduate", "early-talent",
+                 "earlytalent", "opportunities", "join-us", "jobs", "programmes", "programs", "internships", "students-and-graduates",
+                 "students-graduates", "university", "campus", "search", "search-jobs", "work-with-us", "join", "index", "home", "en", "uk", "gb"}
+_TITLE_NOISE = {"the", "and", "for", "of", "in", "at", "uk", "london", "2026", "2027", "2025", "programme", "program", "scheme"}
+
+
+class _Anchors(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.found: list[tuple[str, str]] = []
+        self._href, self._text = None, []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a" and len(self.found) < 600:
+            self._href, self._text = dict(attrs).get("href"), []
+
+    def handle_data(self, data):
+        if self._href is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self._href is not None:
+            self.found.append((self._href, " ".join("".join(self._text).split())[:120]))
+            self._href = None
+
+
+def _looks_generic(url: str) -> bool:
+    """A careers hub, a listing or a home page rather than one programme."""
+    try:
+        parts = [p for p in httpx.URL(url).path.split("/") if p]
+    except Exception:
+        return False
+    return not parts or len(parts) == 1 and parts[0].lower() in _GENERIC_LAST or parts[-1].lower() in _GENERIC_LAST and len(parts) <= 2
+
+
+def _apply_link(markup: str, base: str, title: str, company: str) -> str | None:
+    """The page's own button to the application for THIS programme, or None. When the page lists several programmes and
+    nothing in the link or its text names this one, no link is chosen rather than a wrong one."""
+    parser = _Anchors()
+    try:
+        parser.feed(markup[:600_000])
+    except Exception:
+        pass
+    skip = {w for w in re.findall(r"[a-z0-9]+", company.lower())} | _TITLE_NOISE
+    words = {w for w in re.findall(r"[a-z0-9]+", title.lower()) if w not in skip and len(w) > 2}
+    base_url = httpx.URL(base)
+    scored: dict[str, tuple[int, bool]] = {}
+    for href, text in parser.found:
+        if not href or href.startswith("#") or _NOT_A_LINK.search(href):
+            continue
+        try:
+            absolute = str(base_url.join(href))
+        except Exception:
+            continue
+        if not absolute.startswith("http") or absolute.rstrip("/") == base.rstrip("/"):
+            continue
+        host_path = httpx.URL(absolute)
+        applyish = bool(_APPLY_TEXT.search(text)) or bool(_APPLY_PATH.search(absolute)) or bool(_ATS_HOSTS.search(str(host_path.host) + str(host_path.path)))
+        if not applyish:
+            continue
+        hay = (text + " " + host_path.path).lower()
+        hits = sum(1 for w in words if w in hay)
+        points = (3 if _APPLY_TEXT.search(text) else 0) + (2 if _APPLY_PATH.search(absolute) else 0) + (2 if _ATS_HOSTS.search(str(host_path.host) + str(host_path.path)) else 0) + min(hits, 3) * 2
+        if absolute not in scored or points > scored[absolute][0]:
+            scored[absolute] = (points, hits > 0)
+    if not scored:
+        return None
+    ranked = sorted(scored.items(), key=lambda kv: -kv[1][0])
+    best, (points, named) = ranked[0]
+    if points < 5:
+        return None
+    if not named and len({u for u, (pt, _) in ranked if pt == points}) > 1:
+        return None  # several equally good buttons and none names this programme: the choice would be a guess
+    if not named and len(ranked) > 1 and ranked[1][1][0] >= points - 1:
+        return None
+    return best
+
+
+async def _link_alive(url: str) -> bool:
+    try:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+            r = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+        if r.status_code in (404, 410):
+            return False
+        final = httpx.URL(str(r.url))
+        return not (final.host == httpx.URL(url).host and len(final.path) <= 1)
+    except Exception:
+        return False  # an application link we cannot reach is not worth swapping in
+
+
+async def _fetch_page_full(url: str) -> tuple[bool, str, str]:
+    """(is the link alive, the text about applying on that page, the page's markup). Sites that block bots count as alive with no text."""
     try:
         parsed = httpx.URL(url)
         if len(parsed.path) <= 1:
-            return False, ""
+            return False, "", ""
         async with httpx.AsyncClient(timeout=7.0, follow_redirects=True) as client:
             response = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
         if response.status_code in (404, 410):
-            return False, ""
+            return False, "", ""
         if response.status_code >= 400:  # blocked, rate limited or a server hiccup: the page may be fine, we just cannot read it
-            return True, ""
+            return True, "", ""
         final = httpx.URL(str(response.url))
         if final.host == parsed.host and len(final.path) <= 1:
-            return False, ""
-        if response.status_code >= 400 or "html" not in response.headers.get("content-type", "html"):
-            return True, ""
-        return True, _page_text(response.text)
+            return False, "", ""
+        if "html" not in response.headers.get("content-type", "html"):
+            return True, "", ""
+        return True, _page_text(response.text), response.text
     except Exception:  # a slow or odd career site is not proof the link is dead; only a clear 404 or a redirect to the home page is
-        return True, ""
+        return True, "", ""
+
+
+async def _fetch_page(url: str) -> tuple[bool, str]:
+    alive, text, _ = await _fetch_page_full(url)
+    return alive, text
 
 
 async def _check_open(pool: list[dict], now: datetime, seconds: float, on_item=None) -> None:
     """Reads each programme's own page and records whether applications have actually opened."""
     sem = asyncio.Semaphore(10)
 
-    keep = ("alive", "open_status", "open_evidence", "for_year", "deadline", "deadline_assumed", "opens_on")
+    keep = ("alive", "open_status", "open_evidence", "for_year", "deadline", "deadline_assumed", "opens_on", "apply_url")
 
     async def one(e):
         try:
@@ -712,28 +821,45 @@ async def _check_open(pool: list[dict], now: datetime, seconds: float, on_item=N
 
     async def one_fresh(e):
         async with sem:
-            alive, text = await _fetch_page(e["url"])
+            alive, text, markup = await _fetch_page_full(e["url"])
             e["alive"] = alive
-            text = text or e.get("_snippet", "")
-            if not alive or not text:
-                e["open_status"] = "unknown"
-                return
-            system = (f"Today is {now:%d %B %Y}. Below is text from a web page about '{e['title']}' at {e['company']}. "
-                      "Decide whether applications for this programme are open RIGHT NOW. Use only what the text says; if it does not say, answer unknown. "
-                      "Give dates only if the text states them. If the page is about a programme from a year that has already finished, the answer is closed.")
+            link_check = None
+            if alive and markup:
+                candidate = _apply_link(markup, e["url"], e.get("title", ""), e.get("company", ""))
+                if candidate:
+                    link_check = asyncio.create_task(_link_alive(candidate))  # checked while the model reads the page
+                    e["_apply_candidate"] = candidate
             try:
-                out = await ask([{"role": "system", "content": system}, {"role": "user", "content": text}], OpenStatus, model=FAST_MODEL, max_tokens=600)
-            except Exception as err:
-                print(f"[search] could not check if {e['company']} is open: {err}", file=sys.stderr)
-                e["open_status"] = "unknown"
-                return
-            e["open_status"], e["open_evidence"], e["for_year"] = out.status, out.evidence, out.for_year
-            closing = _parse_dt(out.deadline)
-            if out.status == "open" and closing and closing > now:
-                e["deadline"], e["deadline_assumed"] = closing.isoformat(), False
-            opening = _parse_dt(out.opens_on)
-            if opening:
-                e["opens_on"] = opening.isoformat()
+                await _read_open_status(e, text or e.get("_snippet", ""), now)
+            finally:
+                if link_check is not None:
+                    try:
+                        if await link_check:
+                            e["apply_url"] = e["_apply_candidate"]
+                    except Exception:
+                        pass
+                e.pop("_apply_candidate", None)
+
+    async def _read_open_status(e, text, now):
+        if not e.get("alive") or not text:
+            e["open_status"] = "unknown"
+            return
+        system = (f"Today is {now:%d %B %Y}. Below is text from a web page about '{e['title']}' at {e['company']}. "
+                  "Decide whether applications for this programme are open RIGHT NOW. Use only what the text says; if it does not say, answer unknown. "
+                  "Give dates only if the text states them. If the page is about a programme from a year that has already finished, the answer is closed.")
+        try:
+            out = await ask([{"role": "system", "content": system}, {"role": "user", "content": text}], OpenStatus, model=FAST_MODEL, max_tokens=600)
+        except Exception as err:
+            print(f"[search] could not check if {e['company']} is open: {err}", file=sys.stderr)
+            e["open_status"] = "unknown"
+            return
+        e["open_status"], e["open_evidence"], e["for_year"] = out.status, out.evidence, out.for_year
+        closing = _parse_dt(out.deadline)
+        if out.status == "open" and closing and closing > now:
+            e["deadline"], e["deadline_assumed"] = closing.isoformat(), False
+        opening = _parse_dt(out.opens_on)
+        if opening:
+            e["opens_on"] = opening.isoformat()
 
     await _within([one(e) for e in pool], seconds)
 
@@ -1102,6 +1228,8 @@ Also list 25 to 30 real employers, names only, that run the wanted programme typ
     if gone:
         trail.append(f"{gone} dropped when their pages were checked (dead link, closed or the wrong year)")
     for e in kept:
+        if e.get("apply_url") and e["apply_url"] != e.get("url"):  # the programme's own Apply button, not the page that mentioned it
+            e["page_url"], e["url"] = e.get("url"), e["apply_url"]
         notes = []
         if e.get("open_status") == "open":
             notes.append("Applications are open now.")
