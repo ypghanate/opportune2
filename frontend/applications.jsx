@@ -91,7 +91,7 @@ function StageForm({ app, stage, onDone, onCancel }) {
       )}
       {error && <p className="notice notice-err" role="alert">{error}</p>}
       <div className="stage-actions">
-        <button className="pill pill-solid pill-sm" disabled={busy}>{busy ? (file ? "Reading the email…" : "Updating…") : "Save and update calendar"}</button>
+        <button className="pill pill-solid pill-sm" disabled={busy}>{busy ? <><span className="spinner" aria-hidden="true" />{file ? "Reading the email…" : "Updating…"}</> : "Save and update calendar"}</button>
         <button type="button" className="pill pill-sm" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </form>
@@ -102,12 +102,14 @@ function Card({ app, onChange }) {
   const [picking, setPicking] = useState(null); // the stage a form is open for
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [moving, setMoving] = useState("");
   const [error, setError] = useState("");
   const next = NEXT[app.stage];
 
   async function move(stage) {
     if (FIELDS[stage]) return setPicking(stage); // needs a date first
     setBusy(true);
+    setMoving(stage);
     setError("");
     try {
       const form = new FormData();
@@ -117,6 +119,7 @@ function Card({ app, onChange }) {
       setError(e.message);
     } finally {
       setBusy(false);
+      setMoving("");
     }
   }
 
@@ -125,7 +128,7 @@ function Card({ app, onChange }) {
   const sessionsDone = sessions.filter((b) => b.status === "done").length;
   const practice = app.next_block?.kind === "practice" && app.next_block.resource_url ? app.next_block : null; // the next session's test, one click away
   return (
-    <li className="app-card tile" style={{ "--co": app.colour }}>
+    <li className={`app-card tile${busy ? " app-busy" : ""}`} style={{ "--co": app.colour }} aria-busy={busy}>
       <div className="app-head">
         <span className="app-dot" aria-hidden="true" />
         <div>
@@ -150,6 +153,7 @@ function Card({ app, onChange }) {
       )}
       {app.note && <p className="app-meta">{app.note}</p>}
       {error && <p className="notice notice-err" role="alert">{error}</p>}
+      {busy && <p className="stage-busy" role="status"><span className="spinner" aria-hidden="true" /> {STAGE_NAME[moving] ? `Moving to ${STAGE_NAME[moving]}` : "Updating"}: checking your calendar and planning what comes next…</p>}
 
       {picking ? (
         <StageForm app={app} stage={picking} onDone={(a) => { setPicking(null); onChange(a); }} onCancel={() => setPicking(null)} />

@@ -517,3 +517,7 @@ a.dh-stat:hover { outline: 1px solid var(--accent); }
 .agents-solo .agent-card.soon ul { grid-template-columns: 1fr !important; }
 .agents-solo .agent-card.soon { max-width: 460px; margin: 0 auto; width: 100%; }
 .combo-use { color: var(--accent); font-weight: 600; border-top: 1px solid #2f5a42; margin-top: 4px; }
+
+.stage-busy { margin: 8px 0 0; font-size: .9rem; color: var(--accent); animation: pulse-t 1.4s ease-in-out infinite; }
+.app-busy .stage-actions, .app-busy .block-list { opacity: .55; pointer-events: none; }
+.pill .spinner { border-color: rgba(15,36,25,.35); border-top-color: #0f2419; }
