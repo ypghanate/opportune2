@@ -231,10 +231,10 @@ export default function Profile() {
         </div>
 
         <div className="field">
-          <span>Google (Gmail and Calendar)</span>
+          <span>Google Calendar</span>
           <div className="cv-row">
             <span className="muted">
-              {google ? "Connected. The agent reads assessment emails and books time in your calendar." : "Not connected. Needed to check your inbox and book time in your calendar."}
+              {google ? "Connected. Springly reads when you are busy and adds, moves and removes the study blocks it creates in your calendar." : "Not connected. Needed to find free time and book study blocks in your calendar."}
             </span>
             {google ? (
               <button type="button" className="pill pill-sm" onClick={disconnectGoogle}>Disconnect</button>
