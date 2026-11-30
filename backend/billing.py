@@ -42,6 +42,11 @@ def _utc(text: str | None) -> datetime | None:
     return d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d.astimezone(timezone.utc)
 
 
+# MVP switch: with PAYMENTS_ENABLED unset, nobody is limited, the trial never expires and the plan UI is hidden.
+# Set PAYMENTS_ENABLED=1 on Render to turn the whole paid system on again.
+ENABLED = os.environ.get("PAYMENTS_ENABLED", "").strip().lower() in ("1", "true", "yes")
+
+
 def today() -> str:
     return datetime.now(UK).date().isoformat()
 
@@ -66,17 +71,22 @@ def status(user_id: int, now: datetime | None = None) -> dict:
         "trial_ends_at": trial_end.isoformat() if trial_end else None,
         "paid_until": paid_until.isoformat() if paid_until and plan in ("pro", "max") else None,
         "trial_days_left": max((trial_end - now).days + 1, 0) if plan == "trial" and trial_end else 0,
-        "prices": PRICES_GBP, "checkout_ready": stripe_ready(),
+        "prices": PRICES_GBP, "checkout_ready": ENABLED and stripe_ready(), "enabled": ENABLED,
     }
 
 
 def is_expired(user_id: int) -> bool:
+    if not ENABLED:
+        return False
     return status(user_id)["plan"] == "expired"
 
 
 @asynccontextmanager
 async def spend(user_id: int):
     """Wrap an action that costs money. It takes one from today's allowance first, and gives it back if the action fails."""
+    if not ENABLED:
+        yield
+        return
     s = await asyncio.to_thread(status, user_id)
     if s["plan"] == "expired":
         raise HTTPException(402, "Your free trial has ended. Choose a plan on your Profile page to keep using Opportune.")

@@ -49,7 +49,7 @@ export default function DashHeader({ path }) {
             <h2 className="dh-title">{first ? `Welcome back, ${first}` : "Welcome back"}</h2>
           </div>
           <div className="dh-actions">
-            {plan && (
+            {plan && plan.enabled && (
               <a className={`plan-chip ${plan.plan === "expired" || plan.left_today === 0 ? "plan-chip-warn" : ""}`} href="#/profile" title="Your plan. Searches, planning and stage changes use one each.">
                 {plan.plan === "expired"
                   ? "Trial ended · choose a plan"

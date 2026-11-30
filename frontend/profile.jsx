@@ -148,7 +148,7 @@ export default function Profile() {
           Set DATABASE_URL on the backend to a Postgres database to keep them.
         </p>
       )}
-      {plan && (
+      {plan && plan.enabled && (
         <section className="form-card wide plan-card" aria-label="Your plan">
           <div className="plan-top">
             <div>
