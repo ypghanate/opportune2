@@ -6,6 +6,7 @@ import os
 import re
 from html.parser import HTMLParser
 import capacity
+import company_sites
 import sys
 import time as time_module
 from collections import Counter
@@ -297,18 +298,20 @@ def _remember(kind: str, key, value, minutes: float):
     _CACHE[(kind, key)] = (time_module.monotonic(), value)
 
 
-async def tavily_search_opportunities(search_query: str, max_results: int = 10) -> list[dict]:
-    hit = _cached("tavily", (search_query, max_results), SEARCH_CACHE_MIN)
+async def tavily_search_opportunities(search_query: str, max_results: int = 10, domains: list[str] | None = None) -> list[dict]:
+    key = (search_query, max_results, tuple(domains or ()))
+    hit = _cached("tavily", key, SEARCH_CACHE_MIN)
     if hit is not None:
         return hit
-    found = await _tavily_search(search_query, max_results)
+    found = await (_tavily_search(search_query, max_results, domains) if domains else _tavily_search(search_query, max_results))
     if found:
-        _remember("tavily", (search_query, max_results), found, SEARCH_CACHE_MIN)
+        _remember("tavily", key, found, SEARCH_CACHE_MIN)
     return found
 
 
-async def _tavily_search(search_query: str, max_results: int = 10) -> list[dict]:
+async def _tavily_search(search_query: str, max_results: int = 10, domains: list[str] | None = None) -> list[dict]:
     loop = asyncio.get_running_loop()
+    extra = {"include_domains": list(domains)} if domains else {}  # only pages from these websites
     try:
         response = await loop.run_in_executor(
             None,
@@ -317,6 +320,7 @@ async def _tavily_search(search_query: str, max_results: int = 10) -> list[dict]
                 search_depth="basic",
                 max_results=max_results,
                 include_raw_content=False,
+                **extra,
             ),
         )
     except Exception as e:
@@ -325,8 +329,47 @@ async def _tavily_search(search_query: str, max_results: int = 10) -> list[dict]
     return response.get("results", [])
 
 
+# ---- searching only each employer's own website ---------------------------------------------------------------------
+# On (the default): the web is not searched at large. The planner names the employers that fit the student, each one's own
+# website is found, and the search is limited to that website. Set COMPANY_SITES_ONLY=0 to go back to searching the whole web.
+SITES_ONLY = os.environ.get("COMPANY_SITES_ONLY", "1").strip().lower() not in ("0", "false", "no", "off")
+_DOMAINS: dict[str, list[str]] = {}
+
+
+async def _domains_for(company: str, rediscover: bool = False) -> list[str]:
+    k = company_sites.key(company)
+    if not k:
+        return []
+    if k in _DOMAINS and not rediscover:
+        return _DOMAINS[k]
+    doms = [] if rediscover else list(company_sites.CURATED.get(k, []))
+    if not doms:
+        try:
+            found = await _tavily_search(f"{company} official website careers early careers", 6)
+        except Exception as e:
+            print(f"[search] could not find the website of {company}: {e}", file=sys.stderr)
+            return []
+        d = company_sites.pick_domain(company, found, _JOB_BOARDS)
+        doms = [d] if d else []
+    _DOMAINS[k] = doms
+    return doms
+
+
+async def _site_search(company: str, query: str, per_query: int = 4) -> list[dict]:
+    """A web search limited to the employer's own website. No website found, or nothing on it: nothing."""
+    doms = await _domains_for(company)
+    if not doms:
+        return []
+    found = await tavily_search_opportunities(query, max_results=per_query, domains=doms)
+    if not found and company_sites.key(company) in company_sites.CURATED and _DOMAINS.get(company_sites.key(company)) == company_sites.CURATED[company_sites.key(company)]:
+        doms = await _domains_for(company, rediscover=True)  # the address we had may be wrong: look it up instead
+        if doms:
+            found = await tavily_search_opportunities(query, max_results=per_query, domains=doms)
+    return found
+
+
 class SearchPlan(BaseModel):
-    queries: list[str] = Field(description="10 to 12 different web search queries, each short (3 to 10 words)")
+    queries: list[str] = Field(default=[], description="10 to 12 different web search queries, each short (3 to 10 words)")
     student_country: str = Field(default="United Kingdom", description="The country the student's location is in, e.g. 'United Kingdom'")
     employers: list[str] = Field(default=[], description="25 to 30 real employers (company names only) known to run the wanted kind of programme for this student's stage, spread over their interests")
 
@@ -517,10 +560,35 @@ def _same_company(a: str, b: str) -> bool:
     return bool(a) and bool(b) and (a == b or (len(min(a, b, key=len)) >= 5 and (a in b or b in a)))
 
 
+async def _site_pages(companies: list[Candidate], queries: list[str], seconds: float) -> list[dict]:
+    """One search per employer, each limited to that employer's own website."""
+    sem = asyncio.Semaphore(SEARCH_CONCURRENCY)
+
+    async def one(c, q):
+        try:
+            async with sem:
+                return await _site_search(c.company, q, 4)
+        except Exception as e:
+            print(f"[search] {c.company}: its own site could not be searched: {e}", file=sys.stderr)
+            return []
+
+    seen, pages = set(), []
+    for found in await _within([one(c, q) for c, q in zip(companies, queries)], seconds):
+        for r in found:
+            url = r.get("url")
+            if url and url not in seen:
+                seen.add(url)
+                pages.append({"url": url, "title": r.get("title", ""), "content": (r.get("content") or "")[:900]})
+    return pages
+
+
 async def _resolve_many(companies: list[Candidate], context: str, year: int, stage_word: str, type_words: str, seconds: float) -> list[tuple[dict, Candidate]]:
     """Companies found only on list pages: one search each for their own page, then ONE pass over everything found."""
     queries = [f"{c.company} {stage_word} {type_words} {year} apply".replace("  ", " ") for c in companies]
-    pages = await _search_many(queries, per_query=4, seconds=seconds * 0.45)
+    if SITES_ONLY:
+        pages = await _site_pages(companies, queries, seconds * 0.45)
+    else:
+        pages = await _search_many(queries, per_query=4, seconds=seconds * 0.45)
     if not pages:
         return []
     names = ", ".join(sorted({c.company for c in companies}))
@@ -1044,6 +1112,10 @@ Do not repeat yourself; each query should find different programmes.
 RELEVANCE IS STRICT. Work out the student's target fields: the search request if it names a field, sector, company or city; otherwise their interests; if neither is given, their degree and CV. Every query and every employer must serve those fields. For example, for a student interested in software engineering write queries such as "software engineering spring insight 2027" and list technology companies and the technology divisions of banks, and do NOT write finance, banking, consulting or trading queries or employers. For a quant or finance student, do the opposite.
 
 Also list 25 to 30 real employers, names only, that run the wanted programme types for a student at this stage (only employers whose programmes are in the TARGET FIELDS above, for example trading firms, market makers and quant hedge funds for a quant student; do not pad the list with banks, consultancies, law firms or tech companies that run nothing in those fields), most relevant first. Only companies you are confident exist and recruit in the UK or the student's location. These are looked up on the web afterwards, so leave out any you are unsure about."""
+    if SITES_ONLY:
+        plan_system += """
+
+IMPORTANT: the web is NOT searched at large. Only each employer's own website is searched, so the employer list is the whole search. Leave `queries` empty. If the search request names one or more companies, list ONLY those companies (spelled as the company writes its name). Otherwise list 30 real employers, most relevant first, covering the target fields as widely as you can."""
     # Start searching at once with the obvious queries while the model works out the cleverer ones
     year = now.year + 1
     basic = [f"{t} {year} {location}" for t in types]
@@ -1051,9 +1123,14 @@ Also list 25 to 30 real employers, names only, that run the wanted programme typ
     if query and len(query.strip()) > 12:
         basic.append(f"{query.strip()[:90]} {year}")
     basic = list(dict.fromkeys(basic))[:6]
-    looking["queries"] = list(basic)
-    say(f"Searching the web now ({len(basic)} searches) while I plan more", 1)
-    basic_job = asyncio.ensure_future(_search_many(basic, per_query=10, seconds=14))
+    if SITES_ONLY:
+        basic = []  # no searching the web at large
+        say("Choosing which companies to look at", 1)
+        basic_job = None
+    else:
+        looking["queries"] = list(basic)
+        say(f"Searching the web now ({len(basic)} searches) while I plan more", 1)
+        basic_job = asyncio.ensure_future(_search_many(basic, per_query=10, seconds=14))
     try:
         plan = await asyncio.wait_for(ask([{"role": "system", "content": plan_system},
                                            {"role": "user", "content": query or "Find opportunities for me"}], SearchPlan, model=FAST_MODEL), 10)
@@ -1063,7 +1140,12 @@ Also list 25 to 30 real employers, names only, that run the wanted programme typ
     except Exception as e:
         print(f"[search] planning failed, using simple queries: {e}", file=sys.stderr)
         queries, employers = [], []
-    if not queries:
+    if SITES_ONLY:
+        queries = []
+        if not employers:
+            employers = list(company_sites.DEFAULTS)  # planning failed: well-known employers rather than nothing
+            print("[search] no employers planned: using the default list", file=sys.stderr)
+    if not queries and not SITES_ONLY:
         queries = [f"{t} {now.year + 1} {location}" for t in types] + [f"{i.strip()} {types[0]} {now.year + 1}" for i in interests.split(",")[:6]]
     for q in queries:
         print(f"[search] query: {q}", file=sys.stderr)
@@ -1071,7 +1153,10 @@ Also list 25 to 30 real employers, names only, that run the wanted programme typ
     looking["queries"], looking["employers"] = basic + queries, employers[:15]
     for n in employers[:8]:  # the employers it is going to look at, shown at once
         shown.append({"title": "Programme being looked up", "company": n, "location": None, "url": None, "state": "considering", "watch": False, "open": False})
-    say(f"Planned {len(queries)} more searches" + (f" and looking up {len(employers)} employers directly" if employers else ""))
+    if SITES_ONLY:
+        say(f"Looking through the own websites of {len(employers)} companies")
+    else:
+        say(f"Planned {len(queries)} more searches" + (f" and looking up {len(employers)} employers directly" if employers else ""))
 
     wanted = types[0] if types[0] in Candidate.model_fields["type"].annotation.__args__ else "internship"
     stage_word = STAGE_WORDS.get(next(iter(stage_ok - {"any_undergraduate"}), ""), "")
@@ -1081,7 +1166,7 @@ Also list 25 to 30 real employers, names only, that run the wanted programme typ
 
     more = await _search_many(queries, per_query=10, seconds=min(14, max(left(40), 6))) if queries else []
     try:
-        first = await asyncio.wait_for(asyncio.shield(basic_job), 3)
+        first = await asyncio.wait_for(asyncio.shield(basic_job), 3) if basic_job else []
     except Exception:
         first = []
     seen_urls, results = set(), []
@@ -1089,7 +1174,8 @@ Also list 25 to 30 real employers, names only, that run the wanted programme typ
         if r.get("url") not in seen_urls:
             seen_urls.add(r.get("url"))
             results.append(r)
-    lap(f"Read {len(results)} pages from {len(basic) + len(queries)} searches")
+    if not SITES_ONLY:
+        lap(f"Read {len(results)} pages from {len(basic) + len(queries)} searches")
     say("Pulling out each company's programme", 2)
 
     # 2. One entry per company programme

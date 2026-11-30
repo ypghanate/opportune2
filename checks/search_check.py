@@ -3,6 +3,7 @@ os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x")
 sys.path.insert(0, "/home/claude/opp2/backend")
 from datetime import datetime, timedelta, timezone
 import server
+server.SITES_ONLY = False  # the older checks below are about searching the whole web
 fut = lambda d: (datetime.now(timezone.utc) + timedelta(days=d)).isoformat()
 async def cv(p): return {"text": "cv"}
 server.cv_to_text = cv
@@ -11,7 +12,7 @@ server.verify_url = ok
 async def fp(u): return True, ""
 server._fetch_page = fp
 calls = []
-async def tav(q, max_results=10):
+async def tav(q, max_results=10, domains=None):
     calls.append(q)
     if "apply" in q and "Barclays" in q: return [{"url": "https://search.barclays.com/spring", "title": "Barclays spring", "content": "Barclays spring week"}]
     return [{"url": f"https://list.com/{len(calls)}", "title": "Top spring weeks", "content": "Goldman Sachs, Barclays and JP Morgan"}]
@@ -42,7 +43,7 @@ print("SEARCH CHECKS PASSED")
 # ---- caches: the same web search and the same page are not paid for twice
 import asyncio as _a
 _n = {"t": 0}
-async def _fake_tavily(q, m=10): _n["t"] += 1; return [{"url": "https://x.com/a", "title": "t", "content": "c"}]
+async def _fake_tavily(q, m=10, d=None): _n["t"] += 1; return [{"url": "https://x.com/a", "title": "t", "content": "c"}]
 server._tavily_search = _fake_tavily; server._CACHE.clear(); server.SEARCH_CACHE_MIN = 30
 server.tavily_search_opportunities = _real_tavily
 _a.run(server.tavily_search_opportunities("spring week 2027 UK")); _a.run(server.tavily_search_opportunities("spring week 2027 UK"))
@@ -126,3 +127,35 @@ def _apply_link_checks():
 
 
 _apply_link_checks()
+
+
+# --- searching only each employer's own website ------------------------------------------------------------------
+import json as _j
+server.SITES_ONLY = True
+server.SEARCH_BUDGET = 60; server._CACHE.clear(); server._DOMAINS.clear()
+seen = {"site": [], "open": []}
+async def tav_site(q, max_results=10, domains=None):
+    seen["site" if domains else "open"].append((q, tuple(domains or ())))
+    if domains and "gresearch.com" in domains:
+        return [{"url": "https://www.gresearch.com/early-careers/spring-week", "title": "G-Research Spring Week 2027", "content": "Applications open"}]
+    return []
+server.tavily_search_opportunities = tav_site
+async def raw_tavily(q, m=10, d=None):  # used to find an unknown company's website
+    seen["open"].append((q, ()))
+    return [{"url": "https://www.indeed.com/cmp/Zeta", "title": "Zeta jobs", "content": ""}, {"url": "https://careers.zetatrading.com/uk", "title": "Zeta", "content": ""}]
+server._tavily_search = raw_tavily
+async def ask_site(messages, schema, model=None, max_tokens=8192):
+    if schema is server.SearchPlan: return server.SearchPlan(queries=["spring week 2027 UK"], employers=["G-Research", "Zeta Trading"])
+    if schema is server.Candidates:
+        return server.Candidates(opportunities=[C(index=0, company="G-Research", title="Spring Week 2027", type="spring week", page_is_this_company_only=True, location="London", deadline=fut(20), field="quant")])
+    if schema is server.Scores:
+        items = _j.loads(messages[1]["content"]); return server.Scores(scores=[server.Score(index=i["index"], match="strong", score=9, reason="fit") for i in items])
+server.ask = ask_site
+out = asyncio.run(server.search_opportunities(cv_file_path="x", interests="quant", eligibility_info={"graduation_year": 2028, "location": "London"}, query="g research spring week", types=["spring week"]))
+assert [o["company"] for o in out if not o.get("watch")] == ["G-Research"], out
+assert all(u.startswith("https://www.gresearch.com") for u in [o["url"] for o in out if o.get("url") and not o.get("watch")]), out
+assert seen["site"] and all(dom in (("gresearch.com",), ("zetatrading.com",)) for _, dom in seen["site"]), seen
+assert not any("spring week 2027 UK" in q for q, _ in seen["open"]), "no search of the open web for programmes"
+assert server._DOMAINS[server.company_sites.key("Zeta Trading")] == ["zetatrading.com"], "an unknown company's own site is found, job boards skipped"
+assert server.company_sites.registrable("jobs.bbc.co.uk") == "bbc.co.uk" and server.company_sites.registrable("careers.acme.com") == "acme.com"
+print("COMPANY-SITE CHECKS PASSED")
