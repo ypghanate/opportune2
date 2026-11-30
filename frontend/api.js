@@ -95,6 +95,7 @@ export const api = {
   agentThinking: () => request("/api/agent/thinking"),
   runAgent: () => (markAgentRun(), request)("/api/agent/run", { method: "POST" }).then(changed),
   applications: () => request("/api/applications"),
+  importApplication: (body) => request("/api/applications/import", { method: "POST", json: body }).then(changed),
   changeStage: (id, form) => request(`/api/applications/${id}/stage`, { method: "POST", form }).then(changed),
   billing: () => request("/api/billing"),
   checkout: (plan) => request("/api/billing/checkout", { method: "POST", json: { plan } }),
