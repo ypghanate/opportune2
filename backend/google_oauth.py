@@ -12,9 +12,10 @@ import db
 import security
 
 SCOPES = [
-    "https://www.googleapis.com/auth/calendar",
-    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 ]
+_FULL = "https://www.googleapis.com/auth/calendar"  # older connections granted this wider scope; still accepted
 
 # state -> (user_id, code_verifier, expires_at). In-memory: use Redis if you run several workers.
 _pending: dict[str, tuple[int, str, float]] = {}
@@ -49,8 +50,9 @@ def finish(state: str, code: str) -> int:
     creds = flow.credentials
     if not creds.refresh_token:
         raise ValueError("Google did not return offline access. Remove Opportune from your Google account permissions and connect again")
-    if not set(SCOPES) <= set(creds.scopes or []):
-        raise ValueError("Both Calendar and Gmail access are needed. Connect again and leave both boxes ticked")
+    granted = set(creds.scopes or [])
+    if not (set(SCOPES) <= granted or _FULL in granted):
+        raise ValueError("Calendar access is needed. Connect again and leave the Calendar box ticked")
     db.save_google_token(user_id, security.encrypt(creds.to_json()))
     return user_id
 
