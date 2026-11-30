@@ -569,6 +569,21 @@ def create_applications(user_id: int, rows: list[dict]) -> list[dict]:
     return made
 
 
+def application_exists(user_id: int, key: str) -> bool:
+    with conn() as c:
+        return c.execute("SELECT 1 FROM applications WHERE user_id = ? AND key = ?", (user_id, key)).fetchone() is not None
+
+
+def discard_application(user_id: int, application_id: int | None, opportunity_id: int | None) -> None:
+    """Removes an application (and its blocks) and the opportunity row it came from. Used when adding one by hand fails half way."""
+    with conn() as c:
+        if application_id:
+            c.execute("DELETE FROM blocks WHERE user_id = ? AND application_id = ?", (user_id, application_id))
+            c.execute("DELETE FROM applications WHERE user_id = ? AND id = ?", (user_id, application_id))
+        if opportunity_id:
+            c.execute("DELETE FROM opportunities WHERE user_id = ? AND id = ?", (user_id, opportunity_id))
+
+
 def _mark_finished_blocks(c, user_id: int):
     """A planned block whose end has passed is 'due': the student is asked whether they did it.
     Times are stored as UTC ISO strings, so they compare as text."""
