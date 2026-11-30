@@ -88,7 +88,7 @@ export default function CheckIn({ path }) {
     asks.filter((q) => q.kind === "opportunity").forEach((q) => {
       if (pinged.current[`o${q.id}`]) return;
       pinged.current[`o${q.id}`] = Date.now();
-      try { new Notification(q.message.startsWith("I would skip") ? "Planner Agent: I would skip one" : "Planner Agent: new opportunity", { body: `${q.message.replace("New opportunity detected: ", "")}`, tag: `opp-${q.id}` }); } catch { /* not allowed here */ }
+      try { new Notification(q.message.startsWith("I would skip") ? "Personal Assistant Agent: I would skip one" : "Personal Assistant Agent: new opportunity", { body: `${q.message.replace("New opportunity detected: ", "")}`, tag: `opp-${q.id}` }); } catch { /* not allowed here */ }
     });
   }, [asks, canPing, quiet, holdUntil]);
 
@@ -257,7 +257,7 @@ export default function CheckIn({ path }) {
           return (
             <>
               <div className="checkin-text" style={{ "--co": skip ? "var(--muted)" : "var(--accent)" }}>
-                <span className="checkin-from">Planner Agent · {skip ? "I would skip this one" : o.verdict === "recommend" ? "I recommend this one" : "New opportunity detected"}{o.match ? ` · ${o.match} match` : ""}</span>
+                <span className="checkin-from">Personal Assistant Agent · {skip ? "I would skip this one" : o.verdict === "recommend" ? "I recommend this one" : "New opportunity detected"}{o.match ? ` · ${o.match} match` : ""}</span>
                 <strong className="checkin-head">{ask.message.split(". ")[0].replace(/\.$/, "")}{ask.message.split(". ").length > 1 && <span className="checkin-closes"> · {ask.message.split(". ").slice(1).join(". ").replace(/\.$/, "")}</span>}</strong>
                 {o.reason && <span className="checkin-why">{o.reason}</span>}
               </div>

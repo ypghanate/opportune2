@@ -39,7 +39,7 @@ export default function AgentBar() {
     <div className={`agentbar${p.awake ? "" : " asleep"}${live ? " busy" : ""}`} role="status" aria-live="polite">
       <div className="wrap agentbar-in">
         <span className="agentbar-dot" aria-hidden="true" />
-        <span className="agentbar-name">Planner Agent</span>
+        <span className="agentbar-name">Personal Assistant Agent</span>
         <span key={i % lines.length} className="agentbar-text">{lines[i % lines.length]}</span>
       </div>
     </div>

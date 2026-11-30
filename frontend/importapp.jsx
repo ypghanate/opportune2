@@ -100,7 +100,7 @@ export default function ImportApp({ onAdded, onClose }) {
       <div className="import-top">
         <div>
           <h2>Add an application you already have</h2>
-          <p className="muted">Already applying somewhere? Add it at the stage it is at. Nothing is searched: Opportune plans what comes next in your calendar and your Planner Agent looks after it from there.</p>
+          <p className="muted">Already applying somewhere? Add it at the stage it is at. Nothing is searched: Opportune plans what comes next in your calendar and your Personal Assistant Agent looks after it from there.</p>
         </div>
         <button type="button" className="link-btn" onClick={onClose}>Close</button>
       </div>

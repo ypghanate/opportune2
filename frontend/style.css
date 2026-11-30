@@ -504,3 +504,11 @@ a.dh-stat:hover { outline: 1px solid var(--accent); }
 .combo-list li { padding: 8px 10px; border-radius: 8px; cursor: pointer; }
 .combo-list li.combo-hi { background: #e9f3ec; }
 .combo-none { color: #777; cursor: default; }
+
+.agents-top { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)) !important; }
+.agents-solo { grid-template-columns: 1fr !important; }
+.agents-solo .agent-card.soon { grid-column: auto; }
+.agents-solo .agent-card.soon ul { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.mm-down { text-align: center; color: var(--muted); font-size: .85rem; margin: 14px 0; }
+.mindmap { margin: 0; padding: 12px; background: var(--pill); border-radius: var(--radius-md); }
+.mindmap svg { display: block; width: 100%; height: auto; max-width: 820px; margin: 0 auto; }

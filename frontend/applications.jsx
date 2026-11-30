@@ -228,9 +228,9 @@ export default function Applications() {
         ? <ImportApp onAdded={load} onClose={() => setShowImport(false)} />
         : <p><button className="pill" onClick={() => setShowImport(true)}>+ Add an application I already have</button></p>}
       {(thinking?.assessment || thinking?.mode === "rules" || status.length > 0) && (
-        <section className="planner-strip" aria-label="Planner Agent">
+        <section className="planner-strip" aria-label="Personal Assistant Agent">
           <div className="planner-strip-top">
-            <span className={`tag ${thinking?.mode === "rules" ? "" : "tag-ok"}`}>{thinking?.mode === "rules" ? "Simple rules" : "Planner Agent"}</span>
+            <span className={`tag ${thinking?.mode === "rules" ? "" : "tag-ok"}`}>{thinking?.mode === "rules" ? "Simple rules" : "Personal Assistant Agent"}</span>
             <p className={`planner-strip-text${showAgent ? " open" : ""}`}>
               {thinking?.assessment || (thinking?.mode === "rules" ? "The planner hit a problem, so I am using simple rules for now." : (status.find((x) => x.key === "planner")?.text || "Watching your plan."))}
             </p>
