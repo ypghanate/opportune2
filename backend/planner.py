@@ -387,7 +387,7 @@ async def _think(ctx: Ctx, snap: dict) -> str:
     last_text = ""
     for _ in range(MAX_STEPS):
         autopilot.set_activity(ctx.uid, "Planner Agent is thinking about your plan…")
-        resp = await client().messages.create(model=MODEL, max_tokens=2048, system=SYSTEM, tools=TOOLS, messages=messages)
+        resp = await client().messages.create(model=MODEL, max_tokens=2048, system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}], tools=TOOLS, messages=messages)
         messages.append({"role": "assistant", "content": resp.content})
         last_text = " ".join(b.text for b in resp.content if b.type == "text" and getattr(b, "text", "")).strip() or last_text
         calls = [b for b in resp.content if b.type == "tool_use"]

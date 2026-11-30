@@ -139,7 +139,8 @@ async def ask(messages: list[dict], schema: type[BaseModel], model: str | None =
         else:
             sys_text = (system + "\n\n" if system else "") + "You MUST reply by calling the `answer` tool exactly once. Do not write any other text."
         if sys_text:
-            kwargs["system"] = sys_text
+            # cache_control: repeated identical prefixes (tools + system) are billed at ~10% on later calls
+            kwargs["system"] = [{"type": "text", "text": sys_text, "cache_control": {"type": "ephemeral"}}]
         return await llm.messages.create(model=model or MODEL, max_tokens=max_tokens, messages=chat, tools=tools, **kwargs)
 
     if FORCE_TOOL:
