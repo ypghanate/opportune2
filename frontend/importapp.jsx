@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { api } from "./api.js";
 import { useMeta } from "./meta.js";
+import BUILTIN from "./companies.json";
 
 // Where each application can be when it is added: what extra detail the form asks for at that point.
 const STAGES = [
@@ -23,20 +24,20 @@ const WHEN = {
 const EMPTY = { company: "", kind: "spring week", stage: "applied", title: "", url: "", deadline: "", applied_on: "", when: "", duration_minutes: "", note: "" };
 
 
-// Shown if the backend list has not loaded (or is an older version without companies), so the picker is never empty.
-const FALLBACK = ["Goldman Sachs", "J.P. Morgan", "Morgan Stanley", "Barclays", "HSBC", "Citi", "Deutsche Bank", "UBS", "Lloyds Banking Group", "NatWest Group",
-  "Santander", "BlackRock", "Rothschild & Co", "Lazard", "Evercore", "Jefferies", "Nomura", "Macquarie", "Man Group", "Citadel", "Jane Street", "Optiver", "IMC Trading",
-  "G-Research", "Hudson River Trading", "Jump Trading", "Susquehanna (SIG)", "Two Sigma", "Point72", "Millennium", "Balyasny", "Bridgewater", "PwC", "Deloitte", "EY",
-  "KPMG", "McKinsey & Company", "BCG", "Bain & Company", "Oliver Wyman", "Google", "Microsoft", "Amazon", "Meta", "Apple", "Palantir", "Bloomberg", "Arm", "Revolut",
-  "Monzo", "Wise", "Clifford Chance", "Linklaters", "Freshfields", "Allen & Overy", "Slaughter and May", "BAE Systems", "Rolls-Royce", "Jaguar Land Rover", "Unilever", "GSK", "AstraZeneca"];
-
 // A searchable dropdown: click to see the whole list, type to narrow it, pick with the mouse or the arrow keys + Enter.
 function CompanyPicker({ value, onChange, list }) {
   const [open, setOpen] = useState(false);
   const [hi, setHi] = useState(0);
-  const all = list && list.length ? list : FALLBACK;
+  // the list that ships with the page, plus anything extra the backend sends, so the picker is never short
+  const all = useMemo(() => [...new Map([...BUILTIN, ...(list || [])].map((c) => [c.toLowerCase(), c])).values()].sort((a, b) => a.localeCompare(b)), [list]);
   const q = value.trim().toLowerCase();
-  const shown = (q ? all.filter((c) => c.toLowerCase().includes(q)) : all).slice(0, 60);
+  const shown = useMemo(() => {
+    if (!q) return all.slice(0, 120);
+    // names that start with what you typed come first, then names with a word that starts with it, then names containing it
+    const rank = (c) => { const l = c.toLowerCase(); return l.startsWith(q) ? 0 : l.split(/[\s&.\-/(]+/).some((w) => w.startsWith(q)) ? 1 : l.includes(q) ? 2 : 3; };
+    return all.map((c) => [rank(c), c]).filter(([r]) => r < 3).sort((x, y) => x[0] - y[0] || x[1].localeCompare(y[1])).slice(0, 40).map(([, c]) => c);
+  }, [all, q]);
+  const exact = all.some((c) => c.toLowerCase() === q);
   const pick = (c) => { onChange(c); setOpen(false); };
   function key(e) {
     if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setHi((h) => Math.min(h + 1, shown.length - 1)); }
@@ -47,7 +48,7 @@ function CompanyPicker({ value, onChange, list }) {
   return (
     <div className="combo">
       <input value={value} required maxLength={80} autoComplete="off" role="combobox" aria-expanded={open}
-        placeholder="Click, then pick or type a company"
+        placeholder="Start typing a company, or click to browse"
         onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 150)}
         onChange={(e) => { onChange(e.target.value); setOpen(true); setHi(0); }} onKeyDown={key} />
       <button type="button" className="combo-arrow" tabIndex={-1} aria-label="Show companies" onMouseDown={(e) => { e.preventDefault(); setOpen((o) => !o); }}>▾</button>
@@ -56,7 +57,7 @@ function CompanyPicker({ value, onChange, list }) {
           {shown.map((c, i) => (
             <li key={c} role="option" aria-selected={i === hi} className={i === hi ? "combo-hi" : ""} onMouseDown={(e) => { e.preventDefault(); pick(c); }} onMouseEnter={() => setHi(i)}>{c}</li>
           ))}
-          {shown.length === 0 && <li className="combo-none">No match. Keep typing and use "{value}" as the name.</li>}
+          {q && !exact && <li className="combo-use" onMouseDown={(e) => { e.preventDefault(); setOpen(false); }}>Use "{value.trim()}" as typed</li>}
         </ul>
       )}
     </div>
