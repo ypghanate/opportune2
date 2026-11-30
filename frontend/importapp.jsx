@@ -64,7 +64,7 @@ function CompanyPicker({ value, onChange, list }) {
   );
 }
 
-// For students who already have applications going: add each one at the stage it is at, and Opportune plans what comes next.
+// For students who already have applications going: add each one at the stage it is at, and Springly plans what comes next.
 // Nothing is searched.
 export default function ImportApp({ onAdded, onClose }) {
   const { meta } = useMeta();
@@ -101,7 +101,7 @@ export default function ImportApp({ onAdded, onClose }) {
       <div className="import-top">
         <div>
           <h2>Add an application you already have</h2>
-          <p className="muted">Already applying somewhere? Add it at the stage it is at. Nothing is searched: Opportune plans what comes next in your calendar and your Personal Assistant Agent looks after it from there.</p>
+          <p className="muted">Already applying somewhere? Add it at the stage it is at. Nothing is searched: Springly plans what comes next in your calendar and your Personal Assistant Agent looks after it from there.</p>
         </div>
         <button type="button" className="link-btn" onClick={onClose}>Close</button>
       </div>

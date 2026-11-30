@@ -68,7 +68,7 @@ async def lifespan(app: FastAPI):
     warm.cancel()
 
 
-app = FastAPI(title="Opportune", lifespan=lifespan)
+app = FastAPI(title="Springly", lifespan=lifespan)
 
 
 def _bad(e: BaseException, text: str) -> HTTPException:
@@ -252,7 +252,7 @@ CATEGORY_OF = {"spring week": "spring_week", "hackathons": "hackathon", "other_c
 
 
 def view(row: dict) -> dict:
-    """Turns a stored agent item into the shape the Opportune UI shows."""
+    """Turns a stored agent item into the shape the Springly UI shows."""
     d = json.loads(row["data"])
     kind = d.get("type") or "other"
     url = d.get("url") or d.get("link")
@@ -610,7 +610,7 @@ async def change_stage(
 
 
 class ImportIn(BaseModel):
-    """An application the student already had before using Opportune."""
+    """An application the student already had before using Springly."""
     company: str = Field(min_length=1, max_length=80)
     kind: Literal["spring week", "internship"]
     stage: Literal["to_apply", "applied", "oa", "interview", "assessment_centre", "offer", "rejected"]

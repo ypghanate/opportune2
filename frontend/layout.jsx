@@ -29,7 +29,7 @@ export function Nav({ path, authed, onSignOut }) {
   return (
     <header className="nav">
       <div className="wrap nav-in">
-        <a className="logo" href="#/">opportune.</a>
+        <a className="logo" href="#/">springly.</a>
         <nav className="nav-links" aria-label="Main">
           {links.map(([to, label]) => (
             <a key={to} href={`#${to}`} aria-current={path === to ? "page" : undefined}>{label}</a>
@@ -48,7 +48,7 @@ export function Nav({ path, authed, onSignOut }) {
 export function Footer() {
   return (
     <footer className="footer">
-      <div className="wrap">© {new Date().getFullYear()} Opportune · <a href="/privacy.html">Privacy</a> · <a href="/terms.html">Terms</a></div>
+      <div className="wrap">© {new Date().getFullYear()} Springly · <a href="/privacy.html">Privacy</a> · <a href="/terms.html">Terms</a></div>
     </footer>
   );
 }

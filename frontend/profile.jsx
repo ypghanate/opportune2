@@ -178,7 +178,7 @@ export default function Profile() {
             </div>
           )}
           {!plan.checkout_ready && plan.plan !== "max" && <p className="muted">Payments are not switched on yet.</p>}
-          <p className="muted plan-fine">Paid once, no subscription. Payments are handled by Stripe, so your card details never reach Opportune. Counted: a search, planning, a stage update that books time, and rebooking. Not counted: looking around, the calendar, or the background agent.</p>
+          <p className="muted plan-fine">Paid once, no subscription. Payments are handled by Stripe, so your card details never reach Springly. Counted: a search, planning, a stage update that books time, and rebooking. Not counted: looking around, the calendar, or the background agent.</p>
         </section>
       )}
       <form className="form-card wide" onSubmit={save} noValidate>

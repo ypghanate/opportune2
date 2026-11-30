@@ -66,7 +66,7 @@ function App() {
 
   return (
     <>
-      {stale && <div className="update-bar" role="status">A new version of Opportune is ready. <button className="link" onClick={() => location.reload()}>Refresh now</button></div>}
+      {stale && <div className="update-bar" role="status">A new version of Springly is ready. <button className="link" onClick={() => location.reload()}>Refresh now</button></div>}
       <Nav path={route} authed={authed} onSignOut={signOut} />
       {authed && PROTECTED.includes(route) && <AgentBar />}
       {authed && PROTECTED.includes(route) && <CheckIn path={route} />}

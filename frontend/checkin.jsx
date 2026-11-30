@@ -45,7 +45,7 @@ export default function CheckIn({ path }) {
   // The tab title shows how many are waiting, so it catches your eye from another tab.
   useEffect(() => {
     const n = due.length + asks.length;
-    document.title = n ? `(${n}) Needs you · Opportune` : title.current;
+    document.title = n ? `(${n}) Needs you · Springly` : title.current;
     return () => { document.title = title.current; };
   }, [due.length, asks.length]);
 

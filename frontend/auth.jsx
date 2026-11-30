@@ -85,7 +85,7 @@ export default function AuthPage({ onAuth }) {
           {busy ? "Please wait…" : isNew ? "Create account" : "Sign in"}
         </button>
         <p className="muted center">
-          {isNew ? "Already have an account?" : "New to Opportune?"}{" "}
+          {isNew ? "Already have an account?" : "New to Springly?"}{" "}
           <button type="button" className="link" onClick={() => { history.replaceState(null, "", isNew ? "#/auth" : "#/auth?new"); setIsNew(!isNew); setError(""); }}>
             {isNew ? "Sign in" : "Create an account"}
           </button>
