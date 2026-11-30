@@ -132,7 +132,7 @@ export default function Calendar() {
             })}
           </div>
           <p className="cal-legend">
-            {companies.length === 0 && <><span className="cal-chip cal-chip-opp">Apply / Practice</span> booked by Opportune</>}
+            {companies.length === 0 && <><span className="cal-chip cal-chip-opp">Apply / Practice</span> booked by Springly</>}
             {companies.map(([name, colour]) => <span key={name} className="cal-chip" style={{ background: colour, color: "#0b1a12" }}>{name}</span>)}
           </p>
         </div>
@@ -148,7 +148,7 @@ export default function Calendar() {
                   <strong>{e.title}</strong>
                   <small>{when(e)}</small>
                   {e.location && <small>{e.location}</small>}
-                  {e.opportune && <span className="tag tag-ok">{KIND[e.kind] ? `${KIND[e.kind]} · ` : ""}{e.company || "booked by Opportune"}</span>}
+                  {e.opportune && <span className="tag tag-ok">{KIND[e.kind] ? `${KIND[e.kind]} · ` : ""}{e.company || "booked by Springly"}</span>}
                   {e.practice_url && <a className="cal-practice" href={e.practice_url} target="_blank" rel="noopener noreferrer">Open {e.practice_label || "the practice test"} ↗</a>}
                   {e.link && <a href={e.link} target="_blank" rel="noreferrer">Open in Google Calendar ↗</a>}
                 </li>
