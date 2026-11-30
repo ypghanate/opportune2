@@ -52,7 +52,7 @@ export default function Find() {
   return (
     <main className="wrap inner">
       <h1>Find opportunities</h1>
-      <p className="lede">Tell the agent what you're after. It searches the web, checks each listing and your eligibility, and shows what's left.</p>
+      <p className="lede">Tell the agent what you're after. It searches the web, checks each listing and your eligibility, and shows what's left. Already applying somewhere? <a href="#/applications">Add your existing applications</a> and skip the search.</p>
 
       {!ready && (
         <p className="notice notice-err" role="alert">

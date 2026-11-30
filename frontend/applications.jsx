@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api.js";
+import ImportApp from "./importapp.jsx";
 
 const COLUMNS = [
   ["to_apply", "To apply"],
@@ -192,6 +193,7 @@ export default function Applications() {
   const [status, setStatus] = useState([]);
   const [thinking, setThinking] = useState(null);
   const [showAgent, setShowAgent] = useState(false);
+  const [showImport, setShowImport] = useState(false);
 
   const load = useCallback(() => {
     api.applications().then(setApps).catch((e) => setError(e.message));
@@ -222,6 +224,9 @@ export default function Applications() {
     <main className="wrap inner">
       <h1>Applications</h1>
       <p className="lede">Every company you are applying to, with its stage. Each has its own colour in your calendar and its own set of blocks.</p>
+      {showImport
+        ? <ImportApp onAdded={load} onClose={() => setShowImport(false)} />
+        : <p><button className="pill" onClick={() => setShowImport(true)}>+ Add an application I already have</button></p>}
       {(thinking?.assessment || thinking?.mode === "rules" || status.length > 0) && (
         <section className="planner-strip" aria-label="Planner Agent">
           <div className="planner-strip-top">

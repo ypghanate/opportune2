@@ -1963,7 +1963,7 @@ def _cancel_events(event_ids: list[str]) -> set[str]:
 @mcp.tool()
 async def update_stage(application: dict, new_stage: str, deadline: str | None = None, start_time: str | None = None,
                        duration_minutes: int | None = None, screenshot_path: str | None = None,
-                       blocks: list[dict] | None = None) -> dict:
+                       blocks: list[dict] | None = None, manual: bool = False) -> dict:
     """Moves one company to a new stage and re-plans its calendar blocks.
     application: {id, company, title, url, colour_id}. new_stage: applied, oa, interview, assessment_centre, offer,
     rejected or withdrawn. deadline / start_time / duration_minutes: what the student typed (UK time). screenshot_path:
@@ -1977,10 +1977,11 @@ async def update_stage(application: dict, new_stage: str, deadline: str | None =
     notes: list[str] = []
     now = datetime.now(timezone.utc)
 
-    if new_stage in ("oa", "interview", "assessment_centre"):
+    if new_stage in ("oa", "interview", "assessment_centre") and not manual:
         if not screenshot_path:
             return {"error": "Add a screenshot of the employer's email. I read the date and time from it, so there is nothing to type."}
         deadline = start_time = duration_minutes = None  # these stages take their details from the email only
+    # manual: an application the student already had, added from the form. Their typed dates are used, since there is no new email.
 
     facts = None
     if screenshot_path:
@@ -2039,8 +2040,13 @@ async def update_stage(application: dict, new_stage: str, deadline: str | None =
         if d is None:
             d = now + timedelta(days=7)
             assumed = True
-            notes.append("I could not find a deadline in that screenshot, so I assumed 7 days from now. Upload a clearer screenshot to fix it.")
-        new_items.append({**base, "block_kind": "oa", "title": f"{company}: online assessment", "summary": f"OA: {company}",
+            notes.append("No deadline was given, so I assumed 7 days from now." if manual else
+                         "I could not find a deadline in that screenshot, so I assumed 7 days from now. Upload a clearer screenshot to fix it.")
+        if manual and d <= now:
+            notes.append("That online assessment deadline has already passed, so nothing was booked for it.")
+            d = None
+        if d is not None:
+          new_items.append({**base, "block_kind": "oa", "title": f"{company}: online assessment", "summary": f"OA: {company}",
                           "deadline": d.isoformat(), "exact_minutes": minutes or 90,
                           "details": (facts.summary if facts else "Online assessment")})
     elif new_stage in ("interview", "assessment_centre"):
@@ -2050,9 +2056,18 @@ async def update_stage(application: dict, new_stage: str, deadline: str | None =
             s = _london(when_start) if when_start else None
         except Exception:
             return {"error": f"'{when_start}' is not a valid date and time"}
-        if s is not None and s <= now:
+        if s is not None and s <= now and not manual:
             return {"error": "That interview time has already passed"}
-        if s is not None:
+        if s is not None and s <= now:  # an application the student already had: its date is behind them, so there is nothing to book
+            notes.append(f"That {label.lower()} time has already passed, so nothing was booked for it.")
+            s = None
+            assumed = False
+            skip_prep = True
+        else:
+            skip_prep = False
+        if skip_prep:
+            pass
+        elif s is not None:
             new_items.append({**base, "block_kind": new_stage, "title": f"{company}: {label.lower()}", "summary": f"{label}: {company}",
                               "fixed_start": s.isoformat(), "exact_minutes": minutes or (60 if new_stage == "interview" else 240),
                               "details": facts.summary if facts else label})
@@ -2060,8 +2075,9 @@ async def update_stage(application: dict, new_stage: str, deadline: str | None =
         else:
             target = now + timedelta(days=5)
             assumed = True
-            notes.append(f"I could not find a {label.lower()} time in that screenshot, so I booked preparation for the next few days. Upload the email that has the time when you get it.")
-        for n in range(2):
+            notes.append((f"No {label.lower()} time was given" if manual else f"I could not find a {label.lower()} time in that screenshot")
+                         + ", so I booked preparation for the next few days." + ("" if manual else " Upload the email that has the time when you get it."))
+        for n in range(0 if skip_prep else 2):
             new_items.append({**base, "block_kind": prep_kind, "title": f"{company}: {label.lower()} preparation",
                               "summary": f"{LABELS[prep_kind]}: {company} ({n + 1}/2)", "deadline": target.isoformat(),
                               "exact_minutes": 60, "details": f"Prepare for your {label.lower()} with {company}."})
