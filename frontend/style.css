@@ -488,3 +488,19 @@ a.dh-stat:hover { outline: 1px solid var(--accent); }
 .plan-option { border: 1px solid var(--panel); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
 .plan-option p { margin: 0; flex: 1; }
 .plan-fine { font-size: .8rem; margin-top: 14px; }
+
+/* adding an application you already have */
+.import-card { margin: 14px 0 22px; }
+.import-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 8px; }
+.import-top h2 { margin: 0 0 4px; font-size: 1.15rem; }
+.import-form .field + .field, .import-form .grid-2 + .field { margin-top: 12px; }
+.import-done { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 6px; color: var(--ok); font-size: .9rem; }
+
+.combo { position: relative; }
+.combo input { width: 100%; padding-right: 34px; }
+.combo-arrow { position: absolute; right: 4px; top: 4px; border: 0; background: none; cursor: pointer; font-size: 1rem; padding: 6px 8px; color: inherit; }
+.combo-list { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); max-height: 260px; overflow-y: auto; margin: 0; padding: 4px; list-style: none;
+  background: #fff; border: 1px solid #d8d8d0; border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+.combo-list li { padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+.combo-list li.combo-hi { background: #e9f3ec; }
+.combo-none { color: #777; cursor: default; }

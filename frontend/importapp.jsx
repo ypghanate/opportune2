@@ -22,6 +22,47 @@ const WHEN = {
 
 const EMPTY = { company: "", kind: "spring week", stage: "applied", title: "", url: "", deadline: "", applied_on: "", when: "", duration_minutes: "", note: "" };
 
+
+// Shown if the backend list has not loaded (or is an older version without companies), so the picker is never empty.
+const FALLBACK = ["Goldman Sachs", "J.P. Morgan", "Morgan Stanley", "Barclays", "HSBC", "Citi", "Deutsche Bank", "UBS", "Lloyds Banking Group", "NatWest Group",
+  "Santander", "BlackRock", "Rothschild & Co", "Lazard", "Evercore", "Jefferies", "Nomura", "Macquarie", "Man Group", "Citadel", "Jane Street", "Optiver", "IMC Trading",
+  "G-Research", "Hudson River Trading", "Jump Trading", "Susquehanna (SIG)", "Two Sigma", "Point72", "Millennium", "Balyasny", "Bridgewater", "PwC", "Deloitte", "EY",
+  "KPMG", "McKinsey & Company", "BCG", "Bain & Company", "Oliver Wyman", "Google", "Microsoft", "Amazon", "Meta", "Apple", "Palantir", "Bloomberg", "Arm", "Revolut",
+  "Monzo", "Wise", "Clifford Chance", "Linklaters", "Freshfields", "Allen & Overy", "Slaughter and May", "BAE Systems", "Rolls-Royce", "Jaguar Land Rover", "Unilever", "GSK", "AstraZeneca"];
+
+// A searchable dropdown: click to see the whole list, type to narrow it, pick with the mouse or the arrow keys + Enter.
+function CompanyPicker({ value, onChange, list }) {
+  const [open, setOpen] = useState(false);
+  const [hi, setHi] = useState(0);
+  const all = list && list.length ? list : FALLBACK;
+  const q = value.trim().toLowerCase();
+  const shown = (q ? all.filter((c) => c.toLowerCase().includes(q)) : all).slice(0, 60);
+  const pick = (c) => { onChange(c); setOpen(false); };
+  function key(e) {
+    if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setHi((h) => Math.min(h + 1, shown.length - 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)); }
+    else if (e.key === "Enter" && open && shown[hi]) { e.preventDefault(); pick(shown[hi]); }
+    else if (e.key === "Escape") setOpen(false);
+  }
+  return (
+    <div className="combo">
+      <input value={value} required maxLength={80} autoComplete="off" role="combobox" aria-expanded={open}
+        placeholder="Click, then pick or type a company"
+        onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 150)}
+        onChange={(e) => { onChange(e.target.value); setOpen(true); setHi(0); }} onKeyDown={key} />
+      <button type="button" className="combo-arrow" tabIndex={-1} aria-label="Show companies" onMouseDown={(e) => { e.preventDefault(); setOpen((o) => !o); }}>▾</button>
+      {open && (
+        <ul className="combo-list" role="listbox">
+          {shown.map((c, i) => (
+            <li key={c} role="option" aria-selected={i === hi} className={i === hi ? "combo-hi" : ""} onMouseDown={(e) => { e.preventDefault(); pick(c); }} onMouseEnter={() => setHi(i)}>{c}</li>
+          ))}
+          {shown.length === 0 && <li className="combo-none">No match. Keep typing and use "{value}" as the name.</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 // For students who already have applications going: add each one at the stage it is at, and Opportune plans what comes next.
 // Nothing is searched.
 export default function ImportApp({ onAdded, onClose }) {
@@ -67,11 +108,7 @@ export default function ImportApp({ onAdded, onClose }) {
       <form onSubmit={submit} className="import-form">
         <div className="grid-2">
           <label className="field">Company
-            <input list="company-options" value={form.company} onChange={set("company")} required maxLength={80}
-              placeholder={meta ? "Start typing, then pick from the list" : "Loading…"} autoComplete="off" />
-            <datalist id="company-options">
-              {(meta?.companies || []).map((c) => <option key={c} value={c} />)}
-            </datalist>
+            <CompanyPicker value={form.company} onChange={(v) => setForm((f) => ({ ...f, company: v }))} list={meta?.companies} />
             <small className="muted">Not in the list? Type its name.</small>
           </label>
           <label className="field">Type
