@@ -12,10 +12,13 @@ from email.utils import parseaddr
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 import json
+import hashlib
+import secrets
 from typing import Literal
 
 _bg: set = set()  # keeps follow-up tasks alive until they finish
@@ -23,6 +26,7 @@ _bg: set = set()  # keeps follow-up tasks alive until they finish
 import autopilot
 import billing
 import capacity
+import mailer
 import planner
 import calendar_api
 import db
@@ -68,7 +72,7 @@ async def lifespan(app: FastAPI):
     warm.cancel()
 
 
-app = FastAPI(title="Opportune", lifespan=lifespan)
+app = FastAPI(title="Springly", lifespan=lifespan)
 
 
 def _bad(e: BaseException, text: str) -> HTTPException:
@@ -89,7 +93,9 @@ app.add_middleware(
     allow_origins=[o.strip() for o in config.CORS_ORIGINS.split(",") if o.strip()],
     allow_methods=["*"],
     allow_headers=["Authorization", "Content-Type"],
+    max_age=86400,  # the browser remembers the permission check instead of repeating it before every request
 )
+app.add_middleware(GZipMiddleware, minimum_size=800)  # the lists of opportunities, applications and companies shrink a lot
 
 
 # ---------------------------------------------------------------- auth
@@ -125,6 +131,12 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=72)
 
 
+@app.get("/api/health")
+def health():
+    """Tiny and instant: for the page's wake-up call and for an uptime monitor that keeps the free server from sleeping."""
+    return {"ok": True}
+
+
 @app.get("/api/meta")
 def meta():
     """The dropdown lists, so the frontend and the API always agree."""
@@ -154,6 +166,50 @@ def login(body: LoginIn):
     return {"access_token": security.make_session(user["id"]), "token_type": "bearer"}
 
 
+RESET_MINUTES = 60
+RESET_PER_HOUR = 3  # at most this many reset emails per account per hour
+
+
+class ForgotIn(BaseModel):
+    email: str = Field(max_length=200)
+
+
+class ResetIn(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    password: str = Field(min_length=10, max_length=72)
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+@app.post("/api/auth/forgot")
+async def forgot_password(body: ForgotIn):
+    """Emails a reset link. The answer is the same whether or not the address has an account, so this cannot be used to find out who has one."""
+    email = body.email.strip().lower()
+    user = await asyncio.to_thread(db.get_user_by_email, email) if "@" in email else None
+    if user:
+        now = datetime.now(timezone.utc)
+        recent = await asyncio.to_thread(db.resets_since, user["id"], (now - timedelta(hours=1)).isoformat())
+        if recent < RESET_PER_HOUR:
+            token = secrets.token_urlsafe(32)
+            await asyncio.to_thread(db.create_reset, user["id"], _hash_token(token), (now + timedelta(minutes=RESET_MINUTES)).isoformat(), now.isoformat())
+            _bg.add(t := asyncio.create_task(mailer.send_reset(email, token)))  # sent in the background, so the reply takes the same time either way
+            t.add_done_callback(_bg.discard)
+    return {"ok": True, "message": "If that email has an account, a reset link is on its way. It expires in 1 hour."}
+
+
+@app.post("/api/auth/reset")
+async def reset_password(body: ResetIn):
+    row = await asyncio.to_thread(db.get_reset, _hash_token(body.token))
+    expired = not row or datetime.fromisoformat(row["expires_at"]) < datetime.now(timezone.utc)
+    if expired:
+        raise HTTPException(400, "This reset link is invalid or has expired. Ask for a new one.")
+    await asyncio.to_thread(db.set_password_hash, row["user_id"], security.hash_password(body.password))
+    await asyncio.to_thread(db.clear_resets, row["user_id"])  # the link works once, and any other open links stop working
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- profile
 class ProfileIn(_Checked):
     name: str
@@ -179,14 +235,17 @@ def health():
 
 @app.get("/api/profile")
 def get_profile(user=Depends(current_user)):
-    profile, cv_path = db.get_profile(user["id"])
-    has_cv = bool(cv_path and Path(cv_path).exists())
+    page = db.get_profile_page(user["id"])
+    path = page["cv_path"]
+    if path and not Path(path).exists():  # the server's disk was wiped (a restart or redeploy): db.get_profile puts the CV back from the database
+        db.get_profile(user["id"])
+    has_cv = bool(path and Path(path).exists())
     return {
-        **profile,
+        **page["profile"],
         "email": user["email"],
-        "cv_name": db.get_cv_name(user["id"]) if has_cv else None,
+        "cv_name": page["cv_name"] if has_cv else None,
         "storage": "postgres" if db.PG else "sqlite",  # sqlite on a hosted server means the data is erased on every restart
-        "google_connected": db.get_google_token(user["id"]) is not None,
+        "google_connected": page["google"],
     }
 
 
@@ -252,7 +311,7 @@ CATEGORY_OF = {"spring week": "spring_week", "hackathons": "hackathon", "other_c
 
 
 def view(row: dict) -> dict:
-    """Turns a stored agent item into the shape the Opportune UI shows."""
+    """Turns a stored agent item into the shape the Springly UI shows."""
     d = json.loads(row["data"])
     kind = d.get("type") or "other"
     url = d.get("url") or d.get("link")
@@ -441,6 +500,19 @@ def agent_status(user=Depends(current_user)):
     return autopilot.status(user["id"])
 
 
+class AgentSwitch(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/agent/enabled")
+async def agent_enabled(body: AgentSwitch, user=Depends(current_user)):
+    """Pause or resume the agent's own actions (looking for programmes, rebooking, moving sessions). Running it by hand still works."""
+    profile, _cv = await asyncio.to_thread(db.get_profile, user["id"])
+    profile["autopilot"] = body.enabled
+    await asyncio.to_thread(db.save_profile, user["id"], profile)
+    return {"enabled": body.enabled}
+
+
 @app.get("/api/agent/pulse")
 def agent_pulse(user=Depends(current_user)):
     """Small and cheap: the 'agent is awake' bar polls this every 20 seconds."""
@@ -610,7 +682,7 @@ async def change_stage(
 
 
 class ImportIn(BaseModel):
-    """An application the student already had before using Opportune."""
+    """An application the student already had before using Springly."""
     company: str = Field(min_length=1, max_length=80)
     kind: Literal["spring week", "internship"]
     stage: Literal["to_apply", "applied", "oa", "interview", "assessment_centre", "offer", "rejected"]

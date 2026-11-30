@@ -130,6 +130,13 @@ CREATE TABLE IF NOT EXISTS usage (
     count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, day)
 );
+-- Password reset links: only a hash of each link's secret is kept, so the database alone cannot be used to take over an account.
+CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS stripe_events (
     id TEXT PRIMARY KEY,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -243,7 +250,7 @@ def _get_pool():
         import psycopg
         from psycopg_pool import ConnectionPool
         _pool = ConnectionPool(
-            DATABASE_URL, min_size=1, max_size=int(os.environ.get("DB_POOL_MAX", "8")), open=True, timeout=30,
+            DATABASE_URL, min_size=2, max_size=int(os.environ.get("DB_POOL_MAX", "8")), open=True, timeout=30,
             check=ConnectionPool.check_connection,  # hosted databases drop idle connections; a dead one is replaced, not handed out
             kwargs={"cursor_factory": psycopg.ClientCursor, "row_factory": _row_factory, "prepare_threshold": None},
         )
@@ -310,6 +317,28 @@ def create_user(email: str, password_hash: str) -> int:
 def set_password_hash(user_id: int, password_hash: str) -> None:
     with conn() as c:
         c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
+
+
+# ---- password resets ----
+def create_reset(user_id: int, token_hash: str, expires_at: str, now: str) -> None:
+    with conn() as c:
+        c.execute("DELETE FROM password_resets WHERE expires_at < ?", (now,))
+        c.execute("INSERT INTO password_resets(token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)", (token_hash, user_id, expires_at, now))
+
+
+def resets_since(user_id: int, since: str) -> int:
+    with conn() as c:
+        return c.execute("SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND created_at >= ?", (user_id, since)).fetchone()["n"]
+
+
+def get_reset(token_hash: str):
+    with conn() as c:
+        return c.execute("SELECT user_id, expires_at FROM password_resets WHERE token_hash = ?", (token_hash,)).fetchone()
+
+
+def clear_resets(user_id: int) -> None:
+    with conn() as c:
+        c.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
 
 
 def ping() -> None:
@@ -383,18 +412,35 @@ def first_time_event(event_id: str) -> bool:
 # ---- profile ----
 def get_profile(user_id: int) -> tuple[dict, str | None]:
     with conn() as c:
-        row = c.execute("SELECT data, cv_path, cv_blob FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+        # Not cv_blob: the CV file can be several MB and this is read on almost every request (the agent bar alone, every few seconds).
+        row = c.execute("SELECT data, cv_path FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
     if not row:
         return {}, None
     path = row["cv_path"]
-    if path and row["cv_blob"] and not os.path.exists(path):  # the server's disk was wiped (a restart or redeploy): put the CV back from the database
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as f:
-                f.write(row["cv_blob"])
-        except OSError:
-            pass
+    if path and not os.path.exists(path):  # the server's disk was wiped (a restart or redeploy): put the CV back from the database
+        with conn() as c:
+            blob = c.execute("SELECT cv_blob FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+        if blob and blob["cv_blob"]:
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as f:
+                    f.write(blob["cv_blob"])
+            except OSError:
+                pass
     return json.loads(row["data"]), path
+
+
+def get_profile_page(user_id: int) -> dict:
+    """Everything the Profile page needs in ONE database round trip (it used to be four separate ones)."""
+    with conn() as c:
+        row = c.execute(
+            "SELECT p.data, p.cv_path, p.cv_name, (SELECT 1 FROM google_tokens g WHERE g.user_id = p.user_id) AS has_google "
+            "FROM profiles p WHERE p.user_id = ?", (user_id,)
+        ).fetchone()
+        if not row:
+            has_google = c.execute("SELECT 1 FROM google_tokens WHERE user_id = ?", (user_id,)).fetchone() is not None
+            return {"profile": {}, "cv_path": None, "cv_name": None, "google": has_google}
+    return {"profile": json.loads(row["data"]), "cv_path": row["cv_path"], "cv_name": row["cv_name"], "google": bool(row["has_google"])}
 
 
 def get_cv_name(user_id: int) -> str | None:
@@ -586,7 +632,8 @@ def discard_application(user_id: int, application_id: int | None, opportunity_id
 
 def _mark_finished_blocks(c, user_id: int):
     """A planned block whose end has passed is 'due': the student is asked whether they did it.
-    Times are stored as UTC ISO strings, so they compare as text."""
+    Times are stored as UTC ISO strings, so they compare as text.
+    """
     now = datetime.now(timezone.utc).isoformat()
     c.execute("UPDATE blocks SET status = 'done' WHERE user_id = ? AND status = 'planned' AND kind = 'chase' AND COALESCE(end_at, start_at) < ?", (user_id, now))
     c.execute("UPDATE blocks SET status = 'due' WHERE user_id = ? AND status = 'planned' AND COALESCE(end_at, start_at) < ?", (user_id, now))
