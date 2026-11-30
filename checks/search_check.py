@@ -1,4 +1,4 @@
-import asyncio, os, sys
+import asyncio, os, re, sys
 os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x")
 sys.path.insert(0, "/home/claude/opp2/backend")
 from datetime import datetime, timedelta, timezone
@@ -159,3 +159,11 @@ assert not any("spring week 2027 UK" in q for q, _ in seen["open"]), "no search 
 assert server._DOMAINS[server.company_sites.key("Zeta Trading")] == ["zetatrading.com"], "an unknown company's own site is found, job boards skipped"
 assert server.company_sites.registrable("jobs.bbc.co.uk") == "bbc.co.uk" and server.company_sites.registrable("careers.acme.com") == "acme.com"
 print("COMPANY-SITE CHECKS PASSED")
+
+cs = server.company_sites
+assert len(cs.CURATED) >= 500, len(cs.CURATED)
+assert all(re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", d) for ds in cs.CURATED.values() for d in ds), "every address is a plain domain"
+assert cs.CURATED[cs.key("JP Morgan")] == ["jpmorgan.com", "jpmorganchase.com"], "aliases keep every address"
+assert cs.CURATED[cs.key("G Research")] == cs.CURATED[cs.key("G-Research")] == ["gresearch.com"]
+assert all(cs.key(n) in cs.CURATED for n in cs.DEFAULTS), "the fallback employers all have addresses"
+print("COMPANY LIST CHECKS PASSED")
