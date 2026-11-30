@@ -24,6 +24,7 @@ import calendar_api
 import db
 import runner
 import autopilot
+import capacity
 
 log = logging.getLogger("uvicorn.error")
 LONDON = ZoneInfo("Europe/London")
@@ -387,7 +388,11 @@ async def _think(ctx: Ctx, snap: dict) -> str:
     last_text = ""
     for _ in range(MAX_STEPS):
         autopilot.set_activity(ctx.uid, "Planner Agent is thinking about your plan…")
-        resp = await client().messages.create(model=MODEL, max_tokens=2048, system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}], tools=TOOLS, messages=messages)
+        try:
+            resp = await client().messages.create(model=MODEL, max_tokens=2048, system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}], tools=TOOLS, messages=messages)
+        except Exception as e:
+            capacity.note(e)
+            raise
         messages.append({"role": "assistant", "content": resp.content})
         last_text = " ".join(b.text for b in resp.content if b.type == "text" and getattr(b, "text", "")).strip() or last_text
         calls = [b for b in resp.content if b.type == "tool_use"]

@@ -5,6 +5,7 @@ import json
 import os
 import re
 from html.parser import HTMLParser
+import capacity
 import sys
 import time as time_module
 from collections import Counter
@@ -141,7 +142,11 @@ async def ask(messages: list[dict], schema: type[BaseModel], model: str | None =
         if sys_text:
             # cache_control: repeated identical prefixes (tools + system) are billed at ~10% on later calls
             kwargs["system"] = [{"type": "text", "text": sys_text, "cache_control": {"type": "ephemeral"}}]
-        return await llm.messages.create(model=model or MODEL, max_tokens=max_tokens, messages=chat, tools=tools, **kwargs)
+        try:
+            return await llm.messages.create(model=model or MODEL, max_tokens=max_tokens, messages=chat, tools=tools, **kwargs)
+        except Exception as e:
+            capacity.note(e)
+            raise
 
     if FORCE_TOOL:
         try:
@@ -304,15 +309,19 @@ async def tavily_search_opportunities(search_query: str, max_results: int = 10) 
 
 async def _tavily_search(search_query: str, max_results: int = 10) -> list[dict]:
     loop = asyncio.get_running_loop()
-    response = await loop.run_in_executor(
-        None,
-        lambda: tavily_client.search(
-            query=search_query,
-            search_depth="basic",
-            max_results=max_results,
-            include_raw_content=False,
-        ),
-    )
+    try:
+        response = await loop.run_in_executor(
+            None,
+            lambda: tavily_client.search(
+                query=search_query,
+                search_depth="basic",
+                max_results=max_results,
+                include_raw_content=False,
+            ),
+        )
+    except Exception as e:
+        capacity.note(e)
+        raise
     return response.get("results", [])
 
 

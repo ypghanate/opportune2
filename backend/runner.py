@@ -16,6 +16,7 @@ from langgraph.types import Command
 
 import config
 import db
+import capacity
 import google_oauth
 import progress
 from agent import build_graph, content_texts, extract_items
@@ -32,6 +33,8 @@ def describe(e: BaseException) -> str:
     """A readable reason. Tool-server failures arrive wrapped in an ExceptionGroup, so unwrap to the real error."""
     while isinstance(e, BaseExceptionGroup) and e.exceptions:
         e = e.exceptions[0]
+    if capacity.is_capacity(e):
+        return capacity.MESSAGE
     text = str(e).strip()
     return f"{type(e).__name__}: {text}" if text else type(e).__name__
 
@@ -238,7 +241,7 @@ async def _execute(run: Run, profile: dict, cv_path: str, query: str, categories
         log.exception("Agent run failed")  # full traceback in the terminal
         run.status = "error"
         # Our own RuntimeErrors are already written for the user; anything else gets its type shown.
-        await run.emit(type="error", message=str(e) if type(e) is RuntimeError else describe(e))
+        await run.emit(type="error", message=capacity.MESSAGE if capacity.is_capacity(e) else str(e) if type(e) is RuntimeError else describe(e))
     finally:
         run.finished_at = time.time()
         db.finish_run(run.id, run.status)
@@ -272,6 +275,7 @@ async def search(user_id: int, profile: dict, cv_path: str, query: str, categori
             "query": query or "Find spring weeks and internships for me.",
             "types": [TYPE_WORDS.get(c, c.replace("_", " ")) for c in categories],
         }
+        t_start = capacity.mark()
         log.info("[search] user %s: starting", user_id)
         import server as tools  # runs in this process: no new program to start for each search, which took many seconds on the small free server
 
@@ -286,6 +290,8 @@ async def search(user_id: int, profile: dict, cv_path: str, query: str, categori
         diag = next((f["diag"] for f in found if f.get("diag")), "")
         errors = [f["error"] for f in found if f.get("error")]
         items = [f for f in found if f.get("title") and not f.get("error") and (f.get("deadline") or f.get("watch"))]
+        if capacity.since(t_start) and not items:
+            raise RuntimeError(capacity.MESSAGE)  # Claude or Tavily refused us: do not call this "nothing found"
         if errors and not items:
             raise RuntimeError(errors[0])
         if not items:

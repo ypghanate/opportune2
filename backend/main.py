@@ -22,6 +22,7 @@ _bg: set = set()  # keeps follow-up tasks alive until they finish
 
 import autopilot
 import billing
+import capacity
 import planner
 import calendar_api
 import db
@@ -68,6 +69,21 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Opportune", lifespan=lifespan)
+
+
+def _bad(e: BaseException, text: str) -> HTTPException:
+    """502 with a reason, unless Claude or Tavily refused us (keys, credit, limits): then everyone just sees the demand message."""
+    return HTTPException(503, capacity.MESSAGE) if capacity.is_capacity(e) else HTTPException(502, text)
+
+
+@app.exception_handler(Exception)
+async def _unhandled(request: Request, exc: Exception):
+    from fastapi.responses import JSONResponse
+    if capacity.is_capacity(exc):
+        capacity.note(exc)
+        return JSONResponse({"detail": capacity.MESSAGE}, status_code=503)
+    runner.log.exception("Unhandled error")
+    return JSONResponse({"detail": "Something went wrong. Try again."}, status_code=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in config.CORS_ORIGINS.split(",") if o.strip()],
@@ -112,7 +128,7 @@ class LoginIn(BaseModel):
 @app.get("/api/meta")
 def meta():
     """The dropdown lists, so the frontend and the API always agree."""
-    return {"universities": uk_data.UNIVERSITIES, "degrees": uk_data.DEGREES}
+    return {"universities": uk_data.UNIVERSITIES, "degrees": uk_data.DEGREES, "companies": uk_data.COMPANIES}
 
 
 @app.post("/api/auth/register")
@@ -299,7 +315,7 @@ async def search(body: SearchIn, user=Depends(current_user)):
         async with billing.spend(user["id"]):
             result = await runner.search(user["id"], profile, cv_path, body.query.strip(), cats)
     except RuntimeError as e:
-        raise HTTPException(502, str(e))
+        raise HTTPException(503 if str(e) == capacity.MESSAGE else 502, str(e))
     known = {r["key"] for r in db.get_opportunities(user["id"])}
     fresh = [it for it in result["items"] if db.item_key(it) not in known]
     ids = db.upsert_opportunities(user["id"], result["items"])  # refreshes details of old ones; their status is kept
@@ -350,7 +366,7 @@ async def approve(ids: list[int], user=Depends(current_user)):
         raise
     except Exception as e:
         runner.log.exception("Planning failed")
-        raise HTTPException(502, f"Could not plan these in your calendar: {runner.describe(e)}")
+        raise _bad(e, f"Could not plan these in your calendar: {runner.describe(e)}")
     db.mark_approved(user["id"], booked)
     report = [f"{r['title']}: {r['status']}" + (f" ({r['reason']})" if r.get("status") in ("failed", "skipped") and r.get("reason") else "")
               for r in results]
@@ -402,7 +418,7 @@ async def checkin(block_id: int, body: CheckinIn, user=Depends(current_user)):
         raise
     except Exception as e:
         runner.log.exception("Reschedule failed")
-        raise HTTPException(502, f"Could not rebook it: {runner.describe(e)}")
+        raise _bad(e, f"Could not rebook it: {runner.describe(e)}")
     action = (res.get("actions") or [{}])[0]
     if action.get("action") == "failed":
         raise HTTPException(422, "No free slot was found before the deadline. It stays on your list, so try again after freeing some time.")
@@ -565,7 +581,7 @@ async def change_stage(
                 result = await runner.change_stage(user["id"], args)
             except Exception as e:
                 runner.log.exception("Stage change failed")
-                raise HTTPException(502, f"Could not update the stage: {runner.describe(e)}")
+                raise _bad(e, f"Could not update the stage: {runner.describe(e)}")
             if result.get("error"):
                 raise HTTPException(422, result["error"])  # a failed change is not counted
     finally:
@@ -590,6 +606,109 @@ async def change_stage(
     out["warnings"] = [f"No free slot was found for '{b['title']}' before its deadline." for b in failed]
     runner.log.info("[stage] user %s %s: read %.1fs, calendar+model %.1fs, save %.1fs, total %.1fs", user["id"], stage,
                     t_tools - t_start, t_save - t_tools, time.time() - t_save, time.time() - t_start)
+    return out
+
+
+class ImportIn(BaseModel):
+    """An application the student already had before using Opportune."""
+    company: str = Field(min_length=1, max_length=80)
+    kind: Literal["spring week", "internship"]
+    stage: Literal["to_apply", "applied", "oa", "interview", "assessment_centre", "offer", "rejected"]
+    title: str = Field(default="", max_length=120)
+    url: str = Field(default="", max_length=500)
+    deadline: str = Field(default="", max_length=40)    # when applications close (needed for 'still to apply')
+    applied_on: str = Field(default="", max_length=40)  # the day they applied
+    when: str = Field(default="", max_length=40)        # the OA deadline, or the interview / assessment centre date and time
+    duration_minutes: int | None = Field(default=None, ge=5, le=600)
+    note: str = Field(default="", max_length=200)
+
+
+@app.post("/api/applications/import")
+async def import_application(body: ImportIn, user=Depends(current_user)):
+    """Adds an application the student already has, at the stage it is at, and plans what comes next in their calendar.
+    Nothing is searched. The planner looks after it from then on, like any other."""
+    import server as tools
+    uid = user["id"]
+    company = " ".join(body.company.split())
+    kind_word = "Spring Week" if body.kind == "spring week" else "Internship"
+    title = body.title.strip() or f"{company} {kind_word}"
+    key = db.web_key(company, body.kind)
+    if await asyncio.to_thread(db.application_exists, uid, key):
+        raise HTTPException(409, f"You already have a {body.kind} application with {company}. Change its stage from the board instead.")
+    books = body.stage not in ("offer", "rejected")
+    if books and not await asyncio.to_thread(db.get_google_token, uid):
+        raise HTTPException(400, "Connect your Google account on the Profile page first")
+
+    def when_of(text: str, name: str, end_of_day: bool = False):
+        if not text.strip():
+            return None
+        try:
+            return tools._london(text.strip(), end_of_day=end_of_day)
+        except Exception:
+            raise HTTPException(422, f"'{text}' is not a valid {name}")
+
+    closes = when_of(body.deadline, "closing date", True)
+    when = when_of(body.when, "date")
+    applied = when_of(body.applied_on, "date applied")
+    now = datetime.now(timezone.utc)
+    if body.stage == "to_apply":
+        if closes is None:
+            raise HTTPException(422, "Add the closing date, so I know when to plan the application for.")
+        if closes <= now:
+            raise HTTPException(422, "That closing date has already passed.")
+    if body.stage == "oa" and when is None:
+        raise HTTPException(422, "Add the online assessment deadline.")
+    if body.stage in ("interview", "assessment_centre") and when is None:
+        raise HTTPException(422, "Add the date and time, so it can go in your calendar.")
+
+    item = {"title": title, "company": company, "type": body.kind, "field": "", "location": "", "source": "manual",
+            "url": body.url.strip() or None, "deadline": closes.isoformat() if closes else None, "note": body.note.strip() or None}
+    ids = await asyncio.to_thread(db.upsert_opportunities, uid, [item])
+    await asyncio.to_thread(db.mark_approved, uid, ids)
+    row = (await asyncio.to_thread(db.get_opportunities, uid, ids))[0]
+    note_bits = ([f"Applied on {applied.astimezone(tools.LONDON):%d %b}."] if applied else []) + ([body.note.strip()] if body.note.strip() else [])
+    warnings: list[str] = []
+    app_id = None
+    try:
+        if body.stage == "to_apply":
+            progress.clear(uid, "plan")
+            async with billing.spend(uid):
+                results, booked, apps = await autopilot.plan_opportunities(uid, [row])
+            app_id = apps[0]["id"]
+            warnings = [f"No free slot was found for '{b['title']}' before its deadline." for b in results if b.get("status") == "failed"]
+            if note_bits:
+                await asyncio.to_thread(db.set_stage, uid, app_id, "to_apply", deadline=None, start=None, assumed=False, note=" ".join(note_bits))
+        else:
+            apps = await asyncio.to_thread(db.create_applications, uid, [{"id": row["id"], "key": row["key"], "data": row["data"]}])
+            app_id = apps[0]["id"]
+            if books:
+                args = {"application": {"id": app_id, "company": company, "title": title, "url": item["url"], "colour_id": apps[0]["colour_id"],
+                                        "field": None, "stage": None},
+                        "new_stage": body.stage, "blocks": [], "manual": True}
+                if body.stage == "oa":
+                    args["deadline"] = body.when.strip()
+                if body.stage in ("interview", "assessment_centre"):
+                    args["start_time"] = body.when.strip()
+                if body.duration_minutes:
+                    args["duration_minutes"] = body.duration_minutes
+                async with billing.spend(uid):
+                    result = await runner.change_stage(uid, args)
+                    if result.get("error"):
+                        raise HTTPException(422, result["error"])
+                await asyncio.to_thread(db.add_blocks, uid, result.get("blocks") or [])
+                warnings = [f"No free slot was found for '{b['title']}' before its deadline." for b in result.get("blocks") or [] if b.get("status") == "failed"]
+                note_bits += result.get("notes") or []
+                await asyncio.to_thread(db.set_stage, uid, app_id, body.stage,
+                                        deadline=when.isoformat() if body.stage == "oa" and when else None,
+                                        start=when.isoformat() if body.stage in ("interview", "assessment_centre") and when else None,
+                                        assumed=bool(result.get("deadline_assumed")), note=" ".join(note_bits) or None)
+            else:
+                await asyncio.to_thread(db.set_stage, uid, app_id, body.stage, deadline=None, start=None, assumed=False, note=" ".join(note_bits) or None)
+    except BaseException:
+        await asyncio.to_thread(db.discard_application, uid, app_id, row["id"])  # nothing half-added is left behind
+        raise
+    out = (await asyncio.to_thread(db.get_applications, uid, app_id))[0]
+    out["warnings"] = warnings
     return out
 
 
