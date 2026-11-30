@@ -102,3 +102,27 @@ assert len(names) >= 4, names
 assert len(set(n for n in names)) == len(names), "no company twice"
 os.environ.pop("KNOWN_OPPS")
 print("MINIMUM CHECKS PASSED")
+
+
+# --- the specific application link ---------------------------------------------------------------------------
+def _apply_link_checks():
+    hub = ('<a href="/privacy">Privacy</a><a href="https://www.linkedin.com/x">in</a>'
+           '<a href="https://jobs.acme.com/apply/quant-spring-week-2027?jobid=123">Apply now</a><a href="/about">About</a>')
+    assert server._apply_link(hub, "https://acme.com/careers/students", "Acme Quant Spring Week", "Acme") == "https://jobs.acme.com/apply/quant-spring-week-2027?jobid=123"
+    several = ('<a href="https://boards.greenhouse.io/acme/jobs/1">Apply for Software Internship</a>'
+               '<a href="https://boards.greenhouse.io/acme/jobs/2">Apply for Quant Spring Week</a>'
+               '<a href="https://boards.greenhouse.io/acme/jobs/3">Apply for Audit Graduate</a>')
+    assert server._apply_link(several, "https://acme.com/careers", "Acme Quant Spring Week", "Acme").endswith("/jobs/2"), "picks the button that names this programme"
+    guess = '<a href="https://boards.greenhouse.io/acme/jobs/1">Apply now</a><a href="https://boards.greenhouse.io/acme/jobs/2">Apply now</a>'
+    assert server._apply_link(guess, "https://acme.com/careers", "Acme Spring Week", "Acme") is None, "two equal buttons and none names it: no guess"
+    assert server._apply_link('<a href="/about">Read more</a>', "https://acme.com/x/y", "t", "Acme") is None
+    hub = '<a href="/early-careers/quant-spring-week">Quant Spring Week 2027</a><a href="/early-careers/audit">Audit Spring Week</a><a href="/about">About</a>'
+    assert server._programme_page(hub, "https://acme.com/early-careers", "Acme Quant Spring Week", "Acme") == "https://acme.com/early-careers/quant-spring-week"
+    assert server._programme_page('<a href="/early-careers/audit">Audit</a>', "https://acme.com/early-careers", "Acme Quant Spring Week", "Acme") is None
+    assert server._programme_page('<a href="https://other.com/quant-spring-week">Quant Spring Week</a>', "https://acme.com/early-careers", "Acme Quant Spring Week", "Acme") is None, "other sites are not followed"
+    assert server._has_specific_link({"url": "https://acme.com/early-careers/quant-spring-week"}) and not server._has_specific_link({"url": "https://acme.com/careers"})
+    assert server._has_specific_link({"url": "https://acme.com/careers", "apply_url": "https://jobs.acme.com/apply/1"})
+    print("apply-link checks ok")
+
+
+_apply_link_checks()

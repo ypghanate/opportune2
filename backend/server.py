@@ -763,6 +763,42 @@ def _apply_link(markup: str, base: str, title: str, company: str) -> str | None:
     return best
 
 
+def _has_specific_link(e: dict) -> bool:
+    """Its own application or programme page, not a careers hub: the hub is the last resort."""
+    return bool(e.get("apply_url")) or not _looks_generic(e.get("url") or "")
+
+
+def _programme_page(markup: str, base: str, title: str, company: str) -> str | None:
+    """A hub page often links to a page for each programme. Pick the link on the same site whose text or address names THIS one."""
+    parser = _Anchors()
+    try:
+        parser.feed(markup[:600_000])
+    except Exception:
+        return None
+    skip = set(re.findall(r"[a-z0-9]+", company.lower())) | _TITLE_NOISE
+    words = {w for w in re.findall(r"[a-z0-9]+", title.lower()) if w not in skip and len(w) > 2}
+    if not words:
+        return None
+    need = 1 if len(words) == 1 else 2
+    base_url = httpx.URL(base)
+    best, best_hits = None, 0
+    for href, text in parser.found:
+        if not href or href.startswith("#") or _NOT_A_LINK.search(href):
+            continue
+        try:
+            absolute = str(base_url.join(href))
+            u = httpx.URL(absolute)
+        except Exception:
+            continue
+        if not absolute.startswith("http") or u.host != base_url.host or absolute.rstrip("/") == base.rstrip("/") or _looks_generic(absolute):
+            continue
+        hay = (text + " " + u.path).lower()
+        hits = sum(1 for w in words if w in hay)
+        if hits >= need and hits > best_hits:
+            best, best_hits = absolute, hits
+    return best
+
+
 _JOB_BOARDS = re.compile(r"(brightnetwork|gradcracker|ratemyplacement|indeed|linkedin|glassdoor|targetjobs|theguardian|prospects\.ac|milkround|wikijob|"
                         r"studentcareers|totaljobs|reed\.co|monster|jobsite|cv-library|findaphd|unitemps|handshake|youtube|reddit|facebook|medium\.com|"
                         r"thestudentroom|savemoneycutcarbon|wallstreetoasis|efinancialcareers|ukstudentlife)", re.I)
@@ -773,28 +809,31 @@ async def _search_apply_page(company: str, title: str, current: str) -> str | No
     the programme's own job or application page on the employer's site or its applicant tracking system."""
     short = re.sub(re.escape(company), " ", title, flags=re.I).strip() or title
     year = datetime.now().year + (1 if datetime.now().month >= 9 else 0)
-    results = await tavily_search_opportunities(f"{company} {short} apply {year}", max_results=6)
     co = [w for w in re.findall(r"[a-z0-9]+", company.lower()) if len(w) > 2]
     skip = set(co) | _TITLE_NOISE
     words = {w for w in re.findall(r"[a-z0-9]+", short.lower()) if w not in skip and len(w) > 2}
     best, best_points = None, 0
-    for r in results:
-        url = r.get("url") or ""
-        if not url or url.rstrip("/") == current.rstrip("/") or _JOB_BOARDS.search(url):
-            continue
-        parsed = httpx.URL(url)
-        host_path = (str(parsed.host) + str(parsed.path)).lower()
-        ats = bool(_ATS_HOSTS.search(host_path))
-        own_site = any(w in str(parsed.host).lower() for w in co[:2])
-        if not (ats or own_site) or _looks_generic(url) or len(parsed.path) <= 1:
-            continue
-        hay = (host_path + " " + (r.get("title") or "")).lower()
-        hits = sum(1 for w in words if w in hay)
-        if ats and not own_site and not any(w in hay for w in co[:2]):
-            continue  # a tracking-system page for some other employer
-        points = (2 if ats else 0) + (2 if _APPLY_PATH.search(url) else 0) + min(hits, 3) * 2 + (1 if own_site else 0)
-        if hits and points > best_points:
-            best, best_points = url, points
+    for query in (f"{company} {short} apply {year}", f"{company} {title} application {year} careers"):
+        results = await tavily_search_opportunities(query, max_results=6)
+        for r in results:
+            url = r.get("url") or ""
+            if not url or url.rstrip("/") == current.rstrip("/") or _JOB_BOARDS.search(url):
+                continue
+            parsed = httpx.URL(url)
+            host_path = (str(parsed.host) + str(parsed.path)).lower()
+            ats = bool(_ATS_HOSTS.search(host_path))
+            own_site = any(w in str(parsed.host).lower() for w in co[:2])
+            if not (ats or own_site) or _looks_generic(url) or len(parsed.path) <= 1:
+                continue
+            hay = (host_path + " " + (r.get("title") or "")).lower()
+            hits = sum(1 for w in words if w in hay)
+            if ats and not own_site and not any(w in hay for w in co[:2]):
+                continue  # a tracking-system page for some other employer
+            points = (2 if ats else 0) + (2 if _APPLY_PATH.search(url) else 0) + min(hits, 3) * 2 + (1 if own_site else 0)
+            if hits and points > best_points:
+                best, best_points = url, points
+        if best_points >= 4:
+            break  # found a good one: the second search is only for when the first found nothing
     return best if best_points >= 4 else None
 
 
@@ -870,9 +909,18 @@ async def _check_open(pool: list[dict], now: datetime, seconds: float, on_item=N
             e["alive"] = alive
             link_check = None
             candidate = _apply_link(markup, e["url"], e.get("title", ""), e.get("company", "")) if alive and markup else None
+            if not candidate and alive and markup:  # a hub page: follow its link to this programme's own page, and look for the Apply button there
+                sub = _programme_page(markup, e["url"], e.get("title", ""), e.get("company", ""))
+                if sub:
+                    try:
+                        ok, _t, sub_markup = await asyncio.wait_for(_fetch_page_full(sub), 5)
+                        if ok:
+                            candidate = (_apply_link(sub_markup, sub, e.get("title", ""), e.get("company", "")) if sub_markup else None) or sub
+                    except Exception:
+                        candidate = None
             if not candidate and alive and (not markup or _looks_generic(e["url"])):
                 try:  # no readable Apply button on a hub page: look for the programme's own page
-                    candidate = await asyncio.wait_for(_search_apply_page(e.get("company", ""), e.get("title", ""), e["url"]), 6)
+                    candidate = await asyncio.wait_for(_search_apply_page(e.get("company", ""), e.get("title", ""), e["url"]), 9)
                 except Exception:
                     candidate = None
             if candidate:
@@ -1268,7 +1316,7 @@ Also list 25 to 30 real employers, names only, that run the wanted programme typ
         lap(f"{len(usable)} after adding the best unchecked ones to reach the minimum")
     # confirmed-open programmes first, then the ones we could not confirm
     FILL_ORDER = {None: 0, "loose": 1, "known": 2, "outside": 3, "known_other": 4}
-    usable.sort(key=lambda e: (FILL_ORDER[e.get("fill")], e["match"] != "strong", e.get("open_status") != "open", -e["score"], e["deadline"]))
+    usable.sort(key=lambda e: (FILL_ORDER[e.get("fill")], e["match"] != "strong", e.get("open_status") != "open", not _has_specific_link(e), -e["score"], e["deadline"]))
     usable = _one_per_company(usable)
     taken = {_same_firm(u["company"]) for u in usable}
     upcoming = _one_per_company([u for u in upcoming if _same_firm(u["company"]) not in taken])
