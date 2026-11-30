@@ -4,6 +4,7 @@ import { getToken, setToken, setAuthErrorHandler } from "./api.js";
 import { Nav, Footer, usePath, go, read } from "./layout.jsx";
 import Overview from "./overview.jsx";
 import AuthPage from "./auth.jsx";
+import { Forgot, Reset } from "./recover.jsx";
 import Profile from "./profile.jsx";
 import Find from "./find.jsx";
 import DashHeader from "./dashheader.jsx";
@@ -33,12 +34,29 @@ function App() {
     else if (current === "/auth" && authed) go("/find", true);
   }, [raw, authed]);
 
+  const [stale, setStale] = useState(false);
+  // A new version of the site has been published since this page loaded: offer a refresh, so nobody keeps using an old copy.
+  useEffect(() => {
+    if (typeof __BUILD_ID__ === "undefined") return;
+    let live = true;
+    const check = () => fetch(`/version.json?t=${Date.now()}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((v) => { if (live && v && v.build && v.build !== __BUILD_ID__) setStale(true); })
+      .catch(() => {});
+    check();
+    const timer = setInterval(check, 5 * 60_000);
+    window.addEventListener("focus", check);
+    return () => { live = false; clearInterval(timer); window.removeEventListener("focus", check); };
+  }, []);
+
   const signOut = () => { setToken(null); setAuthed(false); go("/"); };
   const route = PROTECTED.includes(path) && !authed ? "/auth" : path === "/auth" && authed ? "/find" : path;
 
   const pages = {
     "/": <Overview authed={authed} />,
     "/auth": <AuthPage onAuth={(isNew) => { setAuthed(true); go(isNew ? "/profile" : "/find"); }} />,
+    "/forgot": <Forgot />,
+    "/reset": <Reset />,
     "/profile": authed && <Profile />,
     "/find": authed && <Find />,
     "/opportunities": authed && <MyOpportunities />,
@@ -48,6 +66,7 @@ function App() {
 
   return (
     <>
+      {stale && <div className="update-bar" role="status">A new version of Opportune is ready. <button className="link" onClick={() => location.reload()}>Refresh now</button></div>}
       <Nav path={route} authed={authed} onSignOut={signOut} />
       {authed && PROTECTED.includes(route) && <AgentBar />}
       {authed && PROTECTED.includes(route) && <CheckIn path={route} />}
@@ -57,6 +76,9 @@ function App() {
     </>
   );
 }
+
+// Back/forward and "restore tab" can bring back a frozen copy of the page without loading it again: load it properly.
+window.addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>

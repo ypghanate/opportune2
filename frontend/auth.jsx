@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api, setToken } from "./api.js";
 import { useMeta, fullNameError, inList } from "./meta.js";
+import { go } from "./layout.jsx";
 
 export default function AuthPage({ onAuth }) {
   const [isNew, setIsNew] = useState(location.hash.includes("?new"));
@@ -77,6 +78,7 @@ export default function AuthPage({ onAuth }) {
         <label className="field">Password
           <input type="password" value={form.password} onChange={set("password")} autoComplete={isNew ? "new-password" : "current-password"} />
           {isNew && <small className="muted">At least 10 characters.</small>}
+          {!isNew && <small><button type="button" className="link" onClick={() => go("/forgot")}>Forgot password?</button></small>}
         </label>
         {error && <p className="notice notice-err" role="alert">{error}</p>}
         <button className="pill pill-lg pill-solid full" disabled={busy}>
