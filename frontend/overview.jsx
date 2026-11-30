@@ -17,10 +17,10 @@ const FILLER = [
 ];
 
 const MIND = [
-  ["Fixes clashes", "automatically"],
-  ["Books or suggests", "programmes as they open"],
-  ["Makes room", "before an exam or assignment"],
-  ["Nudges you", "when a session ends unanswered"],
+  ["Fixes clashes", ["with other events automatically"]],
+  ["Automatically books or suggests", ["programmes as they open"]],
+  ["Schedules smartly", ["and never books before an exam or assignment"]],
+  ["Nudges you", ["when a session ends unanswered", "and you don't check in"]],
 ];
 
 const SYNC = [
@@ -40,29 +40,33 @@ const STEPS = [
 
 // The Personal Assistant Agent drawn as a mind map: the agent in the middle, an arrow to each thing it does.
 function MindMap() {
-  const pos = [[110, 60], [690, 60], [110, 240], [690, 240]]; // leaf centres
+  const pos = [[155, 65], [805, 65], [155, 235], [805, 235]]; // leaf centres
   return (
     <figure className="mindmap">
-      <svg viewBox="0 0 800 300" role="img" aria-label="The Personal Assistant Agent and what it does: fixes clashes, books or suggests programmes, makes room before exams, and nudges you">
+      <svg viewBox="0 0 960 300" role="img" aria-label="The Personal Assistant Agent and what it does: fixes clashes with other events, books or suggests programmes as they open, schedules smartly around exams, and nudges you">
         <defs>
           <marker id="mm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
             <path d="M0 0 L10 5 L0 10 z" fill="#5fd08f" />
           </marker>
         </defs>
         {pos.map(([x, y], i) => {
-          const sx = x < 400 ? 290 : 510, sy = y < 150 ? 125 : 175, ex = x < 400 ? x + 100 : x - 100;
+          const sx = x < 480 ? 370 : 590, sy = y < 150 ? 125 : 175, ex = x < 480 ? x + 150 : x - 150;
           return <path key={i} d={`M${sx} ${sy} C ${(sx + ex) / 2} ${sy}, ${(sx + ex) / 2} ${y}, ${ex} ${y}`} fill="none" stroke="#5fd08f" strokeWidth="2" markerEnd="url(#mm-arrow)" />;
         })}
-        <rect x="290" y="105" width="220" height="90" rx="24" fill="#1d3d2b" stroke="#5fd08f" strokeWidth="2" />
-        <text x="400" y="145" textAnchor="middle" fill="#5fd08f" fontSize="20" fontWeight="700">Personal Assistant</text>
-        <text x="400" y="171" textAnchor="middle" fill="#5fd08f" fontSize="20" fontWeight="700">Agent</text>
-        {pos.map(([x, y], i) => (
-          <g key={i}>
-            <rect x={x - 100} y={y - 32} width="200" height="64" rx="18" fill="#163223" stroke="#2f5a42" />
-            <text x={x} y={y - 4} textAnchor="middle" fill="#e8f5ec" fontSize="15" fontWeight="600">{MIND[i][0]}</text>
-            <text x={x} y={y + 16} textAnchor="middle" fill="#a7c4b2" fontSize="12">{MIND[i][1]}</text>
-          </g>
-        ))}
+        <rect x="370" y="105" width="220" height="90" rx="24" fill="#1d3d2b" stroke="#5fd08f" strokeWidth="2" />
+        <text x="480" y="145" textAnchor="middle" fill="#5fd08f" fontSize="20" fontWeight="700">Personal Assistant</text>
+        <text x="480" y="171" textAnchor="middle" fill="#5fd08f" fontSize="20" fontWeight="700">Agent</text>
+        {pos.map(([x, y], i) => {
+          const [main, subs] = MIND[i];
+          const top = y - (subs.length > 1 ? 14 : 8);
+          return (
+            <g key={i}>
+              <rect x={x - 150} y={y - 40} width="300" height="80" rx="18" fill="#163223" stroke="#2f5a42" />
+              <text x={x} y={top} textAnchor="middle" fill="#e8f5ec" fontSize="17" fontWeight="700">{main}</text>
+              {subs.map((t, j) => <text key={j} x={x} y={top + 22 + j * 17} textAnchor="middle" fill="#a7c4b2" fontSize="12.5">{t}</text>)}
+            </g>
+          );
+        })}
       </svg>
     </figure>
   );
