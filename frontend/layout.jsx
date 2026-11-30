@@ -48,7 +48,7 @@ export function Nav({ path, authed, onSignOut }) {
 export function Footer() {
   return (
     <footer className="footer">
-      <div className="wrap">© {new Date().getFullYear()} Opportune</div>
+      <div className="wrap">© {new Date().getFullYear()} Opportune · <a href="/privacy.html">Privacy</a> · <a href="/terms.html">Terms</a></div>
     </footer>
   );
 }
