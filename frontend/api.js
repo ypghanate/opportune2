@@ -9,6 +9,7 @@ export const getToken = () => {
   try { return sessionStorage.getItem(KEY); } catch { return null; }
 };
 export const setToken = (t) => {
+  try { recent.clear(); } catch { /* not ready yet */ }
   try { t ? sessionStorage.setItem(KEY, t) : sessionStorage.removeItem(KEY); } catch { /* storage unavailable */ }
 };
 
@@ -28,7 +29,33 @@ export class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 
-async function request(path, { method = "GET", json, form } = {}) {
+// Speed: the page header and the page itself ask for the same few lists (profile, opportunities, applications, plan) at the same moment.
+// Identical GETs already in flight share one request, and a handful of read-only lists are remembered for a few seconds.
+// Any change (POST, PUT, DELETE) forgets everything, so what you see is never older than your last action.
+const inflight = new Map();
+const recent = new Map();
+const CACHE_MS = { "/api/profile": 5000, "/api/opportunities": 5000, "/api/applications": 5000, "/api/billing": 30000, "/api/meta": 600000 };
+const sameUser = () => getToken() || "";
+
+async function request(path, opts = {}) {
+  const method = opts.method || "GET";
+  if (method !== "GET") {
+    recent.clear();
+    return send(path, opts);
+  }
+  const key = sameUser() + " " + path;
+  const ttl = CACHE_MS[path];
+  const hit = ttl && recent.get(key);
+  if (hit && Date.now() - hit.at < ttl) return hit.data;
+  if (inflight.has(key)) return inflight.get(key);
+  const p = send(path, opts)
+    .then((data) => { if (ttl) recent.set(key, { at: Date.now(), data }); return data; })
+    .finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
+async function send(path, { method = "GET", json, form } = {}) {
   const headers = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -69,6 +96,9 @@ const changed = (r) => {
 export const api = {
   meta: () => request("/api/meta"),
   register: (email, password, extra = {}) => request("/api/auth/register", { method: "POST", json: { email, password, ...extra } }),
+  forgotPassword: (email) => request("/api/auth/forgot", { method: "POST", json: { email } }),
+  resetPassword: (token, password) => request("/api/auth/reset", { method: "POST", json: { token, password } }),
+  setAgentEnabled: (enabled) => request("/api/agent/enabled", { method: "POST", json: { enabled } }),
   login: (email, password) => request("/api/auth/login", { method: "POST", json: { email, password } }),
   getProfile: () => request("/api/profile"),
   saveProfile: (profile) => request("/api/profile", { method: "PUT", json: profile }),
@@ -101,3 +131,7 @@ export const api = {
   checkout: (plan) => request("/api/billing/checkout", { method: "POST", json: { plan } }),
   approve: (ids) => request("/api/opportunities/approve", { method: "POST", json: ids }).then(changed),
 };
+
+
+// Wakes the free server while the visitor is still reading the home page or typing their email, so the first real request is quick.
+try { if (typeof window !== "undefined") setTimeout(() => { fetch(BASE + "/api/health").catch(() => {}); }, 0); } catch { /* ignore */ }
