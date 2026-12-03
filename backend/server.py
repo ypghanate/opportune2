@@ -23,7 +23,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from mcp.server.fastmcp import FastMCP
 from anthropic import AsyncAnthropic, BadRequestError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from tavily import TavilyClient
 
 import progress
@@ -76,6 +76,7 @@ class OutputForm(BaseModel):
         "networking",
         "spring week",
         "internship",
+        "degree apprenticeship",
         "research",
         "other_competitions",
     ]
@@ -144,6 +145,7 @@ async def ask(messages: list[dict], schema: type[BaseModel], model: str | None =
             # cache_control: repeated identical prefixes (tools + system) are billed at ~10% on later calls
             kwargs["system"] = [{"type": "text", "text": sys_text, "cache_control": {"type": "ephemeral"}}]
         try:
+            capacity.simulate("claude")
             return await llm.messages.create(model=model or MODEL, max_tokens=max_tokens, messages=chat, tools=tools, **kwargs)
         except Exception as e:
             capacity.note(e)
@@ -176,7 +178,8 @@ async def ask(messages: list[dict], schema: type[BaseModel], model: str | None =
 def get_credentials() -> Credentials:
     token_json = TOKEN.get() or os.environ.get("GOOGLE_TOKEN_JSON")
     if token_json:  # per-user token injected by the FastAPI backend for this run
-        creds = Credentials.from_authorized_user_info(json.loads(token_json), SCOPES)
+        _info = json.loads(token_json)  # the scopes the student granted (server.py must not import the app's own modules)
+        creds = Credentials.from_authorized_user_info(_info, _info.get("scopes") or SCOPES)
         if not creds.valid and creds.refresh_token:
             creds.refresh(Request())
         return creds
@@ -313,6 +316,7 @@ async def _tavily_search(search_query: str, max_results: int = 10, domains: list
     loop = asyncio.get_running_loop()
     extra = {"include_domains": list(domains)} if domains else {}  # only pages from these websites
     try:
+        capacity.simulate("tavily")
         response = await loop.run_in_executor(
             None,
             lambda: tavily_client.search(
@@ -377,8 +381,8 @@ class SearchPlan(BaseModel):
 class Candidate(BaseModel):
     index: int = Field(description="The 'index' of the search result this came from")
     company: str = Field(description="The ONE employer running this programme, e.g. 'Goldman Sachs'. Never a job board or a list site")
-    title: str = Field(description="Programme name, e.g. 'Spring into Banking 2027' or 'Software Engineering Summer Internship 2027'")
-    type: Literal["spring week", "internship", "hackathons", "talk", "networking", "research", "other_competitions", "other"]
+    title: str = Field(default="", description="Programme name, e.g. 'Spring into Banking 2027' or 'Software Engineering Summer Internship 2027'")
+    type: Literal["spring week", "internship", "degree apprenticeship", "hackathons", "talk", "networking", "research", "other_competitions", "other"]
     page_is_this_company_only: bool = Field(
         description="true if the result's page is about this one company's programme (the company's careers page, its application page, "
         "or a job board page for this single role). false if the page lists several companies or roles"
@@ -395,11 +399,46 @@ class Candidate(BaseModel):
     restricted_to: list[Literal["women", "men", "ethnic_minority", "lgbtq", "disability", "low_income_or_first_generation", "specific_universities", "citizens_or_residents_only"]] = Field(
         default=[], description="Groups the programme is limited to, as the page states it. 'Women in Trading' or 'women only' = women. Empty if open to everyone.")
     universities_allowed: list[str] = Field(default=[], description="If limited to specific universities, their names; otherwise empty")
-    open_to: list[Literal["first_year", "penultimate_year", "final_year", "any_undergraduate", "postgraduate", "phd", "graduate"]] = Field(
+    open_to: list[Literal["first_year", "penultimate_year", "final_year", "any_undergraduate", "postgraduate", "phd", "graduate", "school_leaver"]] = Field(
         default=[],
         description="Who the programme is for, as the page states it. 'first_year' = first-year / freshers / 'first-year spring week'; "
         "'penultimate_year' = penultimate-year internships; 'final_year' = final-year students; 'any_undergraduate' = any undergraduate year; "
-        "'postgraduate' = masters; 'phd' = PhD or doctoral; 'graduate' = full-time graduate roles. Empty if the page does not say.")
+        "'postgraduate' = masters; 'phd' = PhD or doctoral; 'graduate' = full-time graduate roles; 'school_leaver' = school or sixth-form leavers (A-levels, BTEC, T-levels), which is who degree apprenticeships are for. Empty if the page does not say.")
+
+
+    # Claude sometimes writes a value that is not in the lists above (for example "second_year"). One odd value used to throw away
+    # a whole batch of ten results, so unknown values are mapped or dropped instead of failing.
+    @field_validator("open_to", mode="before")
+    @classmethod
+    def _tidy_open_to(cls, v):
+        ok = {"first_year", "penultimate_year", "final_year", "any_undergraduate", "postgraduate", "phd", "graduate", "school_leaver"}
+        alias = {"second_year": "penultimate_year", "third_year": "final_year", "fourth_year": "final_year", "undergraduate": "any_undergraduate",
+                 "masters": "postgraduate", "msc": "postgraduate", "doctoral": "phd", "school": "school_leaver", "sixth_form": "school_leaver"}
+        out = []
+        for x in v or []:
+            x = alias.get(str(x).strip().lower().replace(" ", "_"), str(x).strip().lower().replace(" ", "_"))
+            if x in ok and x not in out:
+                out.append(x)
+        return out
+
+    @field_validator("restricted_to", mode="before")
+    @classmethod
+    def _tidy_restricted(cls, v):
+        ok = {"women", "men", "ethnic_minority", "lgbtq", "disability", "low_income_or_first_generation", "specific_universities", "citizens_or_residents_only"}
+        return [x for x in (v or []) if str(x) in ok]
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def _tidy_type(cls, v):
+        ok = {"spring week", "internship", "degree apprenticeship", "hackathons", "talk", "networking", "research", "other_competitions", "other"}
+        v = str(v or "").strip().lower()
+        return v if v in ok else "other"
+
+    @model_validator(mode="after")
+    def _fill_title(self):
+        if not (self.title or "").strip():
+            self.title = f"{self.company} {self.type}".strip()
+        return self
 
 
 class Candidates(BaseModel):
@@ -1080,6 +1119,17 @@ async def search_opportunities(
     grad = str(eligibility_info.get("graduation_year") or "")
     location = eligibility_info.get("location") or "United Kingdom"
     stage_text, stage_ok, stage_avoid = _student_stage(eligibility_info, now)
+    wants_da = any("apprenticeship" in str(t).lower() for t in types)
+    if wants_da:  # they asked for degree apprenticeships, which are for school leavers: keep those, whatever their university year
+        stage_ok = set(stage_ok) | {"school_leaver"}
+        stage_avoid += " (but DO include degree apprenticeships, which the student asked for, even though they are aimed at school leavers)"
+    da_hint = (
+        f'- DEGREE APPRENTICESHIPS were requested: write at least three queries for them, wording them the way employers do '
+        f'(e.g. "degree apprenticeship {now.year + 1} UK", "software engineering degree apprenticeship {now.year + 1} apply", '
+        f'"{{field}} degree apprenticeship {now.year + 1} school leaver"), including the big employers that run them for the target fields. '
+        f'These are paid, full-time roles with a university degree, usually for A-level or school leavers, so the usual stage words (first year, penultimate year) do not apply to them.\n'
+        if wants_da else ''
+    )
     say(f"Reading your request: \"{(query or 'find opportunities for me')[:120]}\"", 0)
     say(f"You are a {stage_text} in {location}, interested in {interests or 'a range of fields'}")
     profile_text = f"""Student: {stage_text} ({eligibility_info.get('year_of_study') or 'year not given'}) studying {eligibility_info.get('degree') or 'an unknown degree'} at {eligibility_info.get('university') or 'an unknown university'}, graduating {grad or 'unknown'}, based in {location}.
@@ -1107,7 +1157,7 @@ If the search request is specific (a sector, company, city or type), at least ha
 - several per interest field, e.g. "technology spring week {now.year + 1}", "quant trading internship {now.year + 1} UK"
 - several naming specific well-known employers in their fields (one or two employers per query)
 - first-year / diversity programmes where relevant, and anything in the search request
-Do not repeat yourself; each query should find different programmes.
+{da_hint}Do not repeat yourself; each query should find different programmes.
 
 RELEVANCE IS STRICT. Work out the student's target fields: the search request if it names a field, sector, company or city; otherwise their interests; if neither is given, their degree and CV. Every query and every employer must serve those fields. For example, for a student interested in software engineering write queries such as "software engineering spring insight 2027" and list technology companies and the technology divisions of banks, and do NOT write finance, banking, consulting or trading queries or employers. For a quant or finance student, do the opposite.
 
@@ -1590,7 +1640,7 @@ _CAL_OWNER: dict = {}
 
 
 async def _calendar_owner() -> str:
-    """Which Google calendar this is, so two plans for the SAME calendar (even from two Opportune accounts) take turns."""
+    """Which Google calendar this is, so two plans for the SAME calendar (even from two Springly accounts) take turns."""
     token = TOKEN.get() or os.environ.get("GOOGLE_TOKEN_JSON") or "dev"
     if token in _CAL_OWNER:
         return _CAL_OWNER[token]

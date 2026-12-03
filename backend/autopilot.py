@@ -441,7 +441,10 @@ async def tick(user_id: int, force: bool = False, follow_up: bool = False) -> di
                 if r.get("ran"):
                     summary["planner"] = 1
             except Exception as e:
-                log.exception("Planner failed for user %s: falling back to the fixed steps", user_id)
+                if "Google access" in str(e) or "Connect your Google" in str(e):
+                    log.warning("Planner skipped for user %s: %s", user_id, e)  # not a bug: the student has to reconnect Google
+                else:
+                    log.exception("Planner failed for user %s: falling back to the fixed steps", user_id)
                 db.save_planner_state(user_id, assessment=db.get_planner_state(user_id).get("assessment") or "",
                                       concerns=[f"What went wrong: {type(e).__name__}: {e}"[:220]], mode="rules")
                 summary["planner_failed"] = str(e)[:120]
@@ -509,12 +512,14 @@ def pulse(user_id: int) -> dict:
         act = None
     if not act and doing == "searching":
         act = {"text": "Researcher is searching for new opportunities…", "who": "researcher", "since": now.isoformat()}
-    watching = len(db.get_watching(user_id))
+    watched = db.get_watching(user_id)
+    watching = len(watched)
     last_s = _parse(db.last_log_time(user_id, "discover"))
-    last_w = max((c for c in (_parse(json.loads(w["data"]).get("watch_checked_at")) for w in db.get_watching(user_id)) if c), default=None)
+    last_w = max((c for c in (_parse(json.loads(w["data"]).get("watch_checked_at")) for w in watched) if c), default=None)
     def nxt(t, hours):
         return (t + timedelta(hours=hours)).isoformat() if t and hours else None
-    return {"awake": awake, "doing": doing, "activity": act, "watching": watching, "planner": bool(planner.ENABLED),
+    profile, _cv = db.get_profile(user_id)
+    return {"enabled": profile.get("autopilot", True) is not False, "awake": awake, "doing": doing, "activity": act, "watching": watching, "planner": bool(planner.ENABLED),
             "every_min": INTERVAL_MIN, "last_look": last.isoformat() if last else None,
             "next_look": (last + timedelta(minutes=INTERVAL_MIN)).isoformat() if last and INTERVAL_MIN else None,
             "next_search": nxt(last_s, DISCOVER_EVERY_HOURS) if searched_lately(user_id) else None, "next_watch": nxt(last_w, WATCH_EVERY_HOURS), "now": now.isoformat()}

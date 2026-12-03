@@ -11,6 +11,7 @@ import config
 import db
 import security
 
+# Narrowest scopes that cover what the app does: read/create/delete events, and list which calendars exist.
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
@@ -49,7 +50,7 @@ def finish(state: str, code: str) -> int:
     flow.fetch_token(code=code)
     creds = flow.credentials
     if not creds.refresh_token:
-        raise ValueError("Google did not return offline access. Remove Opportune from your Google account permissions and connect again")
+        raise ValueError("Google did not return offline access. Remove Springly from your Google account permissions and connect again")
     granted = set(creds.scopes or [])
     if not (set(SCOPES) <= granted or _FULL in granted):
         raise ValueError("Calendar access is needed. Connect again and leave the Calendar box ticked")
@@ -57,12 +58,19 @@ def finish(state: str, code: str) -> int:
     return user_id
 
 
+def credentials_from(token_json: str) -> Credentials:
+    """Builds credentials using the scopes the student actually granted. Asking to refresh with different scopes than the ones
+    granted (for example after we narrowed our scopes) makes Google answer invalid_scope."""
+    info = json.loads(token_json)
+    return Credentials.from_authorized_user_info(info, info.get("scopes") or SCOPES)
+
+
 def fresh_token_json(user_id: int) -> str | None:
     """Returns a token JSON whose access token is valid, refreshing and re-saving it if needed."""
     enc = db.get_google_token(user_id)
     if not enc:
         return None
-    creds = Credentials.from_authorized_user_info(json.loads(security.decrypt(enc)), SCOPES)
+    creds = credentials_from(security.decrypt(enc))
     if not creds.valid:
         creds.refresh(Request())
         db.save_google_token(user_id, security.encrypt(creds.to_json()))

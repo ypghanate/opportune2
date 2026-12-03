@@ -43,7 +43,7 @@ def list_events(user_id: int, start: datetime, end: datetime) -> list[dict]:
         raise PermissionError("Google access expired or was removed. Reconnect Google on your Profile page")
     if not token:
         raise PermissionError("Connect your Google account on the Profile page first")
-    creds = Credentials.from_authorized_user_info(json.loads(token), google_oauth.SCOPES)
+    creds = google_oauth.credentials_from(token)
     service = build("calendar", "v3", credentials=creds, cache_discovery=False)
 
     # Every calendar the student has switched on (a timetable, a society, work), not just the main one
