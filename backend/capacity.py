@@ -1,6 +1,7 @@
 """When Claude or Tavily cannot be used (key wrong or revoked, credit or spend limit reached, rate limited, overloaded),
 people are told one calm thing: there is too much demand. The real reason goes to the server log only."""
 import logging
+import os
 import time
 
 log = logging.getLogger("opportune.capacity")
@@ -15,6 +16,34 @@ _BAD_NAMES = {  # class names from the anthropic and tavily libraries
     "InvalidAPIKeyError", "MissingAPIKeyError", "UsageLimitExceededError", "ForbiddenError", "TavilyKeylessLimitError",
 }
 _BILLING_WORDS = ("credit balance", "billing", "usage limit", "spend limit", "plan limit", "quota")
+
+class RateLimitError(Exception):
+    """Only raised by simulate(). Named like the real library error so is_capacity() treats it the same way."""
+
+
+def _fake_error(service: str, mode: str):
+    """The error each service really sends. 'credit' = the balance or plan allowance has run out."""
+    if mode.endswith("credit"):
+        if service == "claude":
+            import anthropic, httpx
+            msg = "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."
+            resp = httpx.Response(400, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+            return anthropic.BadRequestError(msg, response=resp, body={"type": "error", "error": {"type": "invalid_request_error", "message": msg}})
+        from tavily.errors import UsageLimitExceededError
+        return UsageLimitExceededError("This request exceeds your plan's set usage limit. Please upgrade your plan or contact support@tavily.com")
+    return RateLimitError(f"CAPACITY_TEST={mode}: pretending {service} refused the request")
+
+
+def simulate(service: str) -> None:
+    """For testing on the live site without touching real keys. Set the environment variable CAPACITY_TEST to one of:
+    claude_credit / tavily_credit (out of credit: the exact error the service sends), claude / tavily (generic refusal), both.
+    Delete the variable to go back to normal."""
+    mode = os.environ.get("CAPACITY_TEST", "").strip().lower()
+    if not mode:
+        return
+    if mode in (service, f"{service}_credit", "both", "all", "both_credit"):
+        raise _fake_error(service, "credit" if mode.endswith("credit") else mode)
+
 
 _last = 0.0
 _logged = 0.0
@@ -35,12 +64,12 @@ def _chain(e):
 
 
 def is_capacity(e: BaseException) -> bool:
+    """True for ANY failure that comes from the Claude (anthropic) or Tavily libraries: wrong or revoked key, no credit,
+    limits, overload, timeouts, bad requests. People see one calm message; the real reason goes to the server log."""
     for x in _chain(e):
         if type(x).__name__ in _BAD_NAMES:
             return True
-        if getattr(x, "status_code", None) in _BAD_STATUS and type(x).__module__.split(".")[0] in ("anthropic", "tavily"):
-            return True
-        if type(x).__name__ == "BadRequestError" and any(w in str(x).lower() for w in _BILLING_WORDS):
+        if type(x).__module__.split(".")[0] in ("anthropic", "tavily") and isinstance(x, Exception):
             return True
     return False
 
