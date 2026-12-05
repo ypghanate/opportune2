@@ -146,7 +146,12 @@ async def ask(messages: list[dict], schema: type[BaseModel], model: str | None =
             kwargs["system"] = [{"type": "text", "text": sys_text, "cache_control": {"type": "ephemeral"}}]
         try:
             capacity.simulate("claude")
-            return await llm.messages.create(model=model or MODEL, max_tokens=max_tokens, messages=chat, tools=tools, **kwargs)
+            started = time_module.monotonic()
+            reply = await llm.messages.create(model=model or MODEL, max_tokens=max_tokens, messages=chat, tools=tools, **kwargs)
+            took = time_module.monotonic() - started
+            if took > 8:  # shows whether a slow search is waiting on Claude (long answers or a slow API) or on this server
+                print(f"[ask] slow Claude call: {took:.0f}s, {model or MODEL}, {getattr(reply.usage, 'input_tokens', '?')} tokens in, {getattr(reply.usage, 'output_tokens', '?')} out ({schema.__name__})", file=sys.stderr)
+            return reply
         except Exception as e:
             if not (forced and isinstance(e, BadRequestError) and "tool_choice" in str(e)):  # handled below, not a key or credit problem
                 capacity.note(e)
@@ -473,6 +478,7 @@ MAX_SHOWN = int(os.environ.get("MAX_SHOWN", "12"))  # most opportunities returne
 LOOSE_MIN_SCORE = 4  # the weakest adjacent match that may fill a thin list
 MIN_WANTED = int(os.environ.get("MIN_WANTED", "6"))  # below this many results, looser matches are added so the list is not nearly empty
 TRACE_COMPANIES = [c.strip() for c in os.environ.get("TRACE_COMPANIES", "Bank of America,BNP Paribas,Deutsche Bank,Moelis,BlackRock,Citi,Goldman Sachs,JPMorgan,Morgan Stanley,Rothschild,UBS,Houlihan Lokey,Evercore,Standard Chartered,HSBC,Barclays,Nomura,Lazard,PJT Partners,Macquarie").split(",") if c.strip()]  # the log says why each of these was or was not shown
+PLAN_TIMEOUT = float(os.environ.get("PLAN_TIMEOUT", "25"))  # seconds the planning call may take; on timeout the search falls back to a fixed employer list
 MAX_EMPLOYERS = int(os.environ.get("MAX_EMPLOYERS", "45"))  # employers looked up directly in one search (about one Tavily credit each)
 ALWAYS_EMPLOYERS = [c.strip() for c in os.environ.get("ALWAYS_EMPLOYERS", "Bank of America,BNP Paribas,Deutsche Bank,Moelis,BlackRock,Citi,Goldman Sachs,J.P. Morgan,Morgan Stanley,Rothschild & Co,UBS,Houlihan Lokey,Evercore,Standard Chartered,HSBC,Barclays,Lazard,Nomura,Jefferies,PJT Partners").split(",") if c.strip()]  # added to every open search; the ranking still puts the best fits first
 FILL_TARGET = os.environ.get("FILL_TO_MAX", "1") != "0"  # keep adding valid-link programmes up to MAX_SHOWN, not just MIN_WANTED
@@ -1290,7 +1296,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         basic_job = asyncio.ensure_future(_search_many(basic, per_query=10, seconds=14))
     try:
         plan = await asyncio.wait_for(ask([{"role": "system", "content": plan_system},
-                                           {"role": "user", "content": query or "Find opportunities for me"}], SearchPlan, model=FAST_MODEL), 10)
+                                           {"role": "user", "content": query or "Find opportunities for me"}], SearchPlan, model=FAST_MODEL), PLAN_TIMEOUT)
         queries = [q.strip() for q in plan.queries if q.strip()][:12]
         employers = list(dict.fromkeys(e.strip() for e in plan.employers if e.strip()))[:30]
         student_country = plan.student_country or student_country
