@@ -3,10 +3,7 @@ os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 from datetime import datetime, timedelta, timezone
 import server
-_real_official = server._official_site
-server._official_site = lambda c, u: True  # the older checks use made-up URLs; the official-site rule has its own checks below
-server.TRACKR_LISTS = []  # no real internet in these checks
-server.ALWAYS_EMPLOYERS = []; server.SEED_SAMPLE = 0  # these checks plan their own employers
+server.ALWAYS_EMPLOYERS = []  # these checks plan their own employers
 server.SITES_ONLY = False  # the older checks below are about searching the whole web
 fut = lambda d: (datetime.now(timezone.utc) + timedelta(days=d)).isoformat()
 async def cv(p): return {"text": "cv"}
@@ -142,8 +139,8 @@ def _apply_link_checks():
     assert not server._specific_url("https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight"), "Trackr is a signpost, never the final link"
     trackr = '<a href="https://app.the-trackr.com/programme/x/other">Other</a><a href="https://morganstanley.tal.net/vx/candidate/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB">Apply now</a>'
     assert server._apply_link(trackr, "https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight", "Technology Spring Insight Glasgow", "Morgan Stanley") == "https://morganstanley.tal.net/vx/candidate/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB"
-    assert _real_official("Acme", "https://boards.greenhouse.io/acme/jobs/1")
-    assert not server._link_ok({"url": "https://acme.com/careers", "company": "Acme"})
+    assert server._link_ok({"url": "https://acme.com/careers", "apply_url": "https://boards.greenhouse.io/acme/jobs/1"})
+    assert not server._link_ok({"url": "https://acme.com/careers"})
     for bad in ("https://careers.db.com/students-graduates/your-application/", "https://recruitment.macquarie.com/en_US/careers/Error", "https://acme.com/careers/apply"):
         assert not server._specific_url(bad), bad
     assert server._error_page("https://recruitment.macquarie.com/en_US/careers/Error", "<html>")
@@ -161,26 +158,6 @@ def _apply_link_checks():
     assert not server._closed_by_text("Applications are now closed for 2026. Applications for 2027 open in January", now, 2027)
     assert not server._closed_by_text("Closing date: 14 January 2027", now, 2027)
     assert not server._specific_url("https://www.pipersandler.com/careers/students/early-careers-london")
-    assert len(server.SEED_COMPANIES) > 300 and "Block" in server.SEED_COMPANIES and "Google" in server.SEED_COMPANIES and "Company" not in server.SEED_COMPANIES
-    assert not any("(" in n for n in server.SEED_COMPANIES)
-    off = _real_official
-    assert off("Morgan Stanley", "https://morganstanley.tal.net/vx/candidate/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB")
-    assert off("Evercore", "https://jobs.smartrecruiters.com/ni/Wiser/7c0d0fd6-spring-insight-2027-evercore")
-    assert off("Deutsche Bank", "https://careers.db.com/students-graduates/insight-programmes/uk-and-ireland/spring-into-banking")
-    assert off("Bank of America", "https://careers.bankofamerica.com/en-us/students/job-detail/15294/2027-spring-insight")
-    assert off("J.P. Morgan", "https://careers.jpmorgan.com/gb/en/students/programs/spring-insight")
-    assert not off("Morgan Stanley", "https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight")
-    assert not off("Goldman Sachs", "https://www.brightnetwork.co.uk/graduate-jobs/goldman-sachs/spring-week")
-    assert not off("Goldman Sachs", "https://list.com/spring/5")
-    assert not off("Acme", "https://www.fyntraq.io/internships/london/spring-weeks")
-    assert server._specific_url("https://www.hsbc.com/careers/students-and-graduates/insight-programmes", allow_landing=True)
-    assert not server._specific_url("https://www.hsbc.com/careers/students-and-graduates/insight-programmes")
-    assert not server._specific_url("https://recruitment.macquarie.com/en_US/careers/Error", allow_landing=True)
-    html = '<a href="/programme/4vf3kxd8tk/2027-spring-insight-finance-risk-business-services-glasgow">MS</a><a href="https://app.the-trackr.com/programme/abc123/x">x</a><a href="/about">about</a><a href="/programme/4vf3kxd8tk/2027-spring-insight-finance-risk-business-services-glasgow">again</a>'
-    got = server._trackr_links(html, "https://app.the-trackr.com/uk-finance/spring-weeks")
-    assert got == ["https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight-finance-risk-business-services-glasgow", "https://app.the-trackr.com/programme/abc123/x"], got
-    print("trackr link reading ok")
-    print("official-site checks ok")
     print("apply-link checks ok")
 
 
@@ -245,59 +222,3 @@ _dropped = asyncio.run(server.search_opportunities(cv_file_path="x", interests="
 assert not [o for o in _dropped if o.get("company")], "school-leaver programmes are not shown to a student who asked for spring weeks"
 assert not any("DEGREE APPRENTICESHIPS were requested" in p for p in _da_prompts)
 print("DEGREE APPRENTICESHIP CHECKS PASSED")
-
-# ---- Trackr programme page: the "Apply now" button is the employer's application
-_page = '<a href="/uk-finance/spring-weeks">Spring Weeks</a><a href="https://apply.deshaw.com/ProgramApplicationPage.html?entity=DESCO&jobs=6428">Apply now</a><a href="/uk-finance">View on the UK Finance tracker</a>'
-assert server._apply_link(_page, "https://app.the-trackr.com/programme/bs46tqc01y/insight-programme-2027", "Insight Programme 2027", "D.E. Shaw") == "https://apply.deshaw.com/ProgramApplicationPage.html?entity=DESCO&jobs=6428"
-_h = '<a href="/programme/bs46tqc01y/insight-programme-2027">a</a><a href="/company/d-e-shaw">b</a>'
-assert server._trackr_links(_h, "https://app.the-trackr.com/uk-finance/spring-weeks") == ["https://app.the-trackr.com/programme/bs46tqc01y/insight-programme-2027"]
-assert server._trackr_links(_h, "https://app.the-trackr.com/uk-finance/spring-weeks", "company") == ["https://app.the-trackr.com/company/d-e-shaw"]
-print("trackr apply-now ok")
-assert server._specific_url("https://apply.deshaw.com/ProgramApplicationPage.html?entity=DESCO&jobs=6428")
-assert not server._specific_url("https://careers.example.com/jobs.html?q=analyst")
-print("job-id link ok")
-import asyncio as _a
-_r = _a.run(server._follow_trackr_apply('<a href="https://apply.deshaw.com/x?jobs=1">Apply now</a>', "https://app.the-trackr.com/programme/a/b"))
-assert _r == "https://apply.deshaw.com/x?jobs=1", _r
-print("follow apply ok")
-assert server._trackr_closed("Morgan Stanley Closed Opens 01 Oct 2026") and not server._trackr_closed("Open Applications close in 106 days") and not server._trackr_closed("Soon")
-print("trackr closed ok")
-
-# ---- Trackr-only search: lists chosen by sector and kind, lenient query match, eligibility, apply address returned
-assert server._trackr_lists_for("quant", "", ["spring week"]) == [], "no lists configured, nothing chosen"
-server.TRACKR_ONLY = True
-server.TRACKR_LISTS = [f"https://app.the-trackr.com/uk-{s}/{k}" for s in ("finance", "tech") for k in ("spring-weeks", "summer-internships")]
-assert server._trackr_lists_for("software engineering", "", ["spring week"]) == ["https://app.the-trackr.com/uk-tech/spring-weeks"]
-assert server._trackr_lists_for("investment banking", "", ["internship"]) == ["https://app.the-trackr.com/uk-finance/summer-internships"]
-assert len(server._trackr_lists_for("", "", ["spring week", "internship"])) == 4
-assert server._query_terms("spring week tech", "") == [] and "developer" in server._query_terms("quant", "") and "software" in server._query_terms("software engineering", "")
-assert server._trackr_status("UK Finance Open Applications close in 106 days") == "open" and server._trackr_status("Closed Opens 01 Oct 2026") == "closed"
-assert server._trackr_date("Opened 22 Oct 2026 Closes 21 Mar 2027", "Closes").startswith("2027-03-21") and server._trackr_date("Opened 22 Oct 2026 Closes 21 Mar 2027", "Opens|Opened").startswith("2026-10-22")
-_pages = [{"url": f"https://app.the-trackr.com/programme/{i}/x", "kind": "spring week", "status": "open", "title": t, "content": c, "apply_url": a, "opens": None, "closes": server._trackr_date("Closes 21 Mar 2099", "Closes")}
-          for i, (t, c, a) in enumerate([("Lazard 2027 Spring Insight", "software engineering insight", "https://lazard.tal.net/vx/jobs/1"), ("Citi 2027 Spring Insight", "software engineering for penultimate year", "https://jobs.citi.com/job/2"),
-                                         ("Nomura Spring Insight", "software engineering", None), ("Bakery spring week", "bread", "https://bakery.example/apply/9")])]
-async def fake_pages(lists, seconds): return list(_pages)
-server._trackr_pages = fake_pages
-async def ask2(messages, schema, model=None, max_tokens=8192):
-    import json as _j
-    payload = _j.loads(messages[1]["content"])
-    names = {"Lazard": ("Lazard", ["first_year"]), "Citi": ("Citi", ["penultimate_year"]), "Nomura": ("Nomura", []), "Bakery": ("Bakery", [])}
-    out = []
-    for p in payload:
-        for k, (co, ot) in names.items():
-            if k in p["title"]:
-                out.append(C(index=p["index"], company=co, title=p["title"], type="spring week", page_is_this_company_only=True, location="London", open_to=ot))
-    return server.Candidates(opportunities=out)
-server.ask = ask2
-_t = asyncio.run(server.search_opportunities(cv_file_path="x", interests="tech", eligibility_info={"graduation_year": 2029, "location": "London", "year_of_study": "first year"}, query="software engineering", types=["spring week"]))
-_cos = [e["company"] for e in _t]
-assert _cos == ["Lazard", "Bakery"], _cos  # Citi is penultimate-year only, Nomura has no apply link; with fewer than 5 matches the rest are kept (lenient) but listed after the matches
-assert _t[0]["url"] == "https://lazard.tal.net/vx/jobs/1" and _t[0]["page_url"] is None and "trackr" not in _t[0]["url"], _t[0]
-print("trackr-only search ok")
-assert server._JOB_BOARDS.search("www.the-inroad.com") and server._JOB_BOARDS.search("simplytk.com") and not server._JOB_BOARDS.search("apply.deshaw.com")
-print("aggregators ok")
-_w = "https://gresearch.wd103.myworkdayjobs.com/en-US/G-Research/job/Quant-Research-Internship_R3691?utm_source=Trackr&utm_medium=tracker&utm_campaign=UK_Finance_2027&source=Trackr"
-assert server._clean_tracking(_w) == "https://gresearch.wd103.myworkdayjobs.com/en-US/G-Research/job/Quant-Research-Internship_R3691", server._clean_tracking(_w)
-assert server._clean_tracking("https://x.com/job?id=5&utm_source=Trackr") == "https://x.com/job?id=5" and server._clean_tracking("https://x.com/job?id=5") == "https://x.com/job?id=5"
-assert server._specific_url(server._clean_tracking(_w)) and server._official_site("G-Research", server._clean_tracking(_w))
-print("tracking tags stripped ok")

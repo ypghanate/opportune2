@@ -3,7 +3,6 @@ import base64
 import contextvars
 import json
 import os
-import random
 import re
 from html.parser import HTMLParser
 import capacity
@@ -347,9 +346,9 @@ async def _tavily_search(search_query: str, max_results: int = 10, domains: list
 
 
 # ---- searching only each employer's own website ---------------------------------------------------------------------
-# On (COMPANY_SITES_ONLY=1): the web is not searched at large. The planner names the employers that fit the student, each one's own
-# website is found, and the search is limited to that website. By default (0) the whole web is searched too, and the employer list is only support.
-SITES_ONLY = os.environ.get("COMPANY_SITES_ONLY", "0").strip().lower() not in ("0", "false", "no", "off")
+# On (the default): the web is not searched at large. The planner names the employers that fit the student, each one's own
+# website is found, and the search is limited to that website. Set COMPANY_SITES_ONLY=0 to go back to searching the whole web.
+SITES_ONLY = os.environ.get("COMPANY_SITES_ONLY", "1").strip().lower() not in ("0", "false", "no", "off")
 _DOMAINS: dict[str, list[str]] = {}
 
 
@@ -494,26 +493,7 @@ LOOSE_MIN_SCORE = 4  # the weakest adjacent match that may fill a thin list
 MIN_WANTED = int(os.environ.get("MIN_WANTED", "6"))  # below this many results, looser matches are added so the list is not nearly empty
 TRACE_COMPANIES = [c.strip() for c in os.environ.get("TRACE_COMPANIES", "Bank of America,BNP Paribas,Deutsche Bank,Moelis,BlackRock,Citi,Goldman Sachs,JPMorgan,Morgan Stanley,Rothschild,UBS,Houlihan Lokey,Evercore,Standard Chartered,HSBC,Barclays,Nomura,Lazard,PJT Partners,Macquarie").split(",") if c.strip()]  # the log says why each of these was or was not shown
 PLAN_TIMEOUT = float(os.environ.get("PLAN_TIMEOUT", "25"))  # seconds the planning call may take; on timeout the search falls back to a fixed employer list
-def _load_seed() -> list[str]:
-    """seed_companies.txt: one company per line, the wide list the search draws on (the planner picks from it; some are tried on every open search)."""
-    try:
-        lines = (Path(__file__).with_name("seed_companies.txt")).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
-    out = []
-    for line in lines:
-        name = line.strip()
-        if not name or name.lower() == "company":
-            continue
-        name = "Google" if name.lower().startswith("alphabet") else re.sub(r"\s*\(.*?\)", "", name).strip() or name  # 'Block (Square)' -> 'Block'
-        out.append(name)
-    return list(dict.fromkeys(out))
-
-
-SEED_COMPANIES = _load_seed()
-SEED_SAMPLE = int(os.environ.get("SEED_SAMPLE", "10"))  # companies from the seed list tried at random on each open search, so every search explores different ones
-MAX_EMPLOYERS = int(os.environ.get("MAX_EMPLOYERS", "60"))
-SUPPORT_EMPLOYERS = int(os.environ.get("SUPPORT_EMPLOYERS", "34"))  # employers looked up directly when the whole web is searched too  # employers looked up directly in one search (about one Tavily credit each)
+MAX_EMPLOYERS = int(os.environ.get("MAX_EMPLOYERS", "45"))  # employers looked up directly in one search (about one Tavily credit each)
 ALWAYS_EMPLOYERS = [c.strip() for c in os.environ.get("ALWAYS_EMPLOYERS", "Bank of America,BNP Paribas,Deutsche Bank,Moelis,BlackRock,Citi,Goldman Sachs,J.P. Morgan,Morgan Stanley,Rothschild & Co,UBS,Houlihan Lokey,Evercore,Standard Chartered,HSBC,Barclays,Lazard,Nomura,Jefferies,PJT Partners").split(",") if c.strip()]  # added to every open search; the ranking still puts the best fits first
 FILL_TARGET = os.environ.get("FILL_TO_MAX", "1") != "0"  # keep adding valid-link programmes up to MAX_SHOWN, not just MIN_WANTED
 MAX_WATCH = 3  # programmes that are not open yet and are watched, on top of the open ones
@@ -673,292 +653,6 @@ async def _site_pages(companies: list[Candidate], queries: list[str], seconds: f
                 seen.add(url)
                 pages.append({"url": url, "title": r.get("title", ""), "content": (r.get("content") or "")[:900]})
     return pages
-
-
-TRACKR_FAST = False  # the old flow no longer reads Trackr: it is the fallback
-
-
-def _trackr_links(markup: str, base: str, kind: str = "programme") -> list[str]:
-    """Links on a Trackr page: kind "programme" = programme pages (/programme/...), "company" = company pages (/company/..., /companies/..., /employer/...)."""
-    pat = r"/programmes?/" if kind == "programme" else r"/(?:company|companies|employers?|firms?)/"
-    out = []
-    for m in re.finditer(r"""href=["']([^"'#?\s]+)""", markup or ""):
-        href = m.group(1)
-        if not re.search(pat, href if href.startswith("/") else "/" + href.split("//", 1)[-1].split("/", 1)[-1]):
-            continue
-        u = str(httpx.URL(base).join(href))
-        if httpx.URL(u).host == httpx.URL(base).host and u not in out:
-            out.append(u)
-    return out
-
-
-def _trackr_closed(text: str) -> bool:
-    """Trackr marks each programme Open, Soon or Closed near the top of its page."""
-    head = (text or "")[:500]
-    return bool(re.search(r"\bclosed\b", head, re.I)) and not re.search(r"\bopen\b", head, re.I)
-
-
-_TRACKR_DEFAULT = ",".join(f"https://app.the-trackr.com/uk-{sector}/{kind}" for sector in ("finance", "tech") for kind in ("spring-weeks", "summer-internships"))
-TRACKR_LISTS = [u.strip() for u in os.environ.get("TRACKR_LISTS", _TRACKR_DEFAULT).split(",") if u.strip()]  # the Trackr list pages the search may read; [] turns Trackr off
-BUILD = "web-search-2"  # printed at the start of every search so the log shows which code is running
-TRACKR_ONLY = os.environ.get("TRACKR_ONLY", "0") == "1"  # OFF by default: Trackr's list is behind a bot-protected feed, so the open-web search is the search. Set TRACKR_ONLY=1 only with Trackr's permission
-TRACKR_SHOW = int(os.environ.get("TRACKR_SHOW", "40"))  # most programmes returned from Trackr (the old web search keeps MAX_SHOWN)
-TRACKR_MAX = int(os.environ.get("TRACKR_MAX", "45"))  # programme pages read per list
-
-
-def _clean_tracking(url: str) -> str:
-    """Trackr adds its own tags (utm_source=Trackr ...) to the employer's address; the clean address is what the student should get."""
-    try:
-        u = httpx.URL(url)
-        keep = [(k, v) for k, v in u.params.multi_items() if not k.lower().startswith("utm_") and not (k.lower() == "source" and v.lower() == "trackr")]
-        return str(u.copy_with(params=keep)) if len(keep) != len(u.params.multi_items()) else url
-    except Exception:
-        return url
-
-
-def _plain_text(markup: str, limit: int = 3000) -> str:
-    import html as html_lib
-    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", _NOISE.sub(" ", markup or "")))
-    return re.sub(r"\s+", " ", text).strip()[:limit]
-
-
-def _trackr_status(text: str) -> str:
-    """open / soon / closed / unknown, from the badge Trackr puts near the top of a programme page."""
-    head = (text or "")[:700]
-    if re.search(r"\bopen\b", head, re.I) and not re.search(r"\bclosed\b", head, re.I):
-        return "open"
-    if re.search(r"\bclosed\b", head, re.I):
-        return "closed"
-    if re.search(r"\b(soon|opens? in|not yet open)\b", head, re.I):
-        return "soon"
-    return "unknown"
-
-
-def _trackr_date(text: str, word: str) -> str | None:
-    m = re.search(rf"\b(?:{word})\s+(\d{{1,2}}\s+[A-Za-z]{{3,9}}\s+20\d\d)", text or "")
-    if not m:
-        return None
-    for fmt in ("%d %b %Y", "%d %B %Y"):
-        try:
-            return datetime.strptime(m.group(1), fmt).replace(tzinfo=timezone.utc).isoformat()
-        except ValueError:
-            continue
-    return None
-
-
-_BLOB_SKIP = re.compile(r"(the-trackr\.com|google|gstatic|doubleclick|facebook|twitter|linkedin|instagram|youtube|cloudfront|amazonaws|cdn|sentry|segment\.|intercom|stripe|w3\.org|schema\.org|"
-                        r"apple\.com|onetrust|cookielaw|hotjar|clarity\.ms|mixpanel|posthog|vercel|\.(png|jpe?g|svg|webp|gif|ico|css|js|woff2?)(\?|$))", re.I)
-
-
-def _apply_from_blob(markup: str) -> str | None:
-    """When the Apply button has no plain link (the page builds it with a script), an application address may still be in the page data."""
-    blob = (markup or "").replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-    for u in re.findall(r"https?://[^\s\"'<>\\)]+", blob):
-        if _BLOB_SKIP.search(u):
-            continue
-        if _APPLY_PATH.search(u) or _ATS_HOSTS.search(u) or re.search(r"apply|application|careers?|recruit", httpx.URL(u).host if u.startswith("http") else "", re.I):
-            return u
-    return None
-
-
-async def _trackr_pages(lists: list[str], seconds: float) -> list[dict]:
-    """The programmes on the given Trackr list pages, read side by side: list page -> company pages -> programme pages. Each open or soon-to-open programme
-    comes back with its page text and the address its Apply button leads to (the employer's own application). Cached for six hours."""
-    if not lists:
-        return []
-    key = "|".join(sorted(lists))
-    hit = _cached("trackr", key, 360)
-    if hit is not None:
-        return hit
-    began = time_module.monotonic()
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; Springly/1.0)"}
-    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
-        async def read_list(lst):
-            kind = "spring week" if "spring" in lst else "internship"
-            try:
-                r = await client.get(lst)
-            except Exception as e:
-                print(f"[trackr] could not read {lst}: {e}", file=sys.stderr)
-                return []
-            progs = _trackr_links(r.text, str(r.url)) if r.status_code < 400 else []
-            comps = _trackr_links(r.text, str(r.url), "company") if r.status_code < 400 else []
-            print(f"[trackr] {lst}: status {r.status_code}, {len(r.text)} chars, {len(progs)} programme links, {len(comps)} company links", file=sys.stderr)
-            if not progs and not comps and r.status_code < 400:
-                hrefs = re.findall(r"""href=["']([^"'#\s]+)""", r.text or "")
-                print(f"[trackr] no usable links; {len(hrefs)} links in all, e.g. {hrefs[:8]}", file=sys.stderr)
-
-            async def hop(cu):
-                try:
-                    cr = await client.get(cu)
-                    return _trackr_links(cr.text, str(cr.url)) if cr.status_code < 400 else []
-                except Exception:
-                    return []
-            if comps:
-                for sub in await _within([hop(cu) for cu in comps[:TRACKR_MAX]], 5):
-                    progs += [u for u in sub if u not in progs]
-            return [(u, kind) for u in progs[:TRACKR_MAX]]
-
-        found: dict[str, str] = {}
-        for lst_links in await _within([read_list(l) for l in lists], min(seconds * 0.4, 8)):
-            for u, kind in lst_links:
-                found.setdefault(u, kind)
-        sem = asyncio.Semaphore(12)
-
-        async def one(u, kind):
-            async with sem:
-                try:
-                    resp = await client.get(u)
-                except Exception:
-                    return None
-                if resp.status_code >= 400:
-                    return None
-                markup = resp.text
-                title = re.search(r"<title[^>]*>(.*?)</title>", markup[:20000], re.I | re.S)
-                title = " ".join((title.group(1) if title else "").split())[:160]
-                text = _plain_text(markup, 3000)
-                status = _trackr_status(text)
-                if status == "closed":
-                    return {"url": u, "kind": kind, "status": "closed"}
-                apply = _apply_link(markup, u, title, "") or await _follow_trackr_apply(markup, u) or _apply_from_blob(markup)
-                if apply:  # a link the employer has taken down is no use: look at where it really ends up
-                    try:
-                        ar = await client.get(apply, timeout=6.0)
-                        if ar.status_code in (404, 410) or _error_page(str(ar.url), ar.text if ar.status_code < 400 else ""):
-                            print(f"[trackr] apply link is dead, left out: {apply} -> {ar.url} ({ar.status_code})", file=sys.stderr)
-                            apply = None
-                    except Exception:
-                        pass  # slow or blocked is not proof it is dead
-                return {"url": u, "kind": kind, "status": status, "title": title, "content": text, "apply_url": apply,
-                        "opens": _trackr_date(text, "Opens|Opened"), "closes": _trackr_date(text, "Closes")}
-
-        pages = [p for p in await _within([one(u, k) for u, k in found.items()], max(seconds - (time_module.monotonic() - began), 4)) if p]
-    closed = sum(1 for p in pages if p["status"] == "closed")
-    pages = [p for p in pages if p["status"] != "closed"]
-    print(f"[trackr] {len(found)} programmes listed, {len(pages)} open or soon ({closed} closed left out), {sum(1 for p in pages if p.get('apply_url'))} with an apply link "
-          f"({time_module.monotonic() - began:.0f}s)", file=sys.stderr)
-    if pages:
-        _remember("trackr", key, pages, 360)
-    return pages
-
-
-_TECH_WORDS = re.compile(r"\b(tech|technology|software|engineer(?:ing)?|developer|dev|coding|programming|data|machine learning|ml|ai|cyber|cloud|devops|quant(?:itative)?|computer science)\b", re.I)
-_FINANCE_WORDS = re.compile(r"\b(financ\w*|bank(?:ing)?|ib|investment|trading|trader|markets?|asset management|private equity|hedge fund|advisory|m&a|wealth|risk|accounting|audit|quant(?:itative)?)\b", re.I)
-_QUERY_STOP = {"spring", "week", "weeks", "insight", "internship", "internships", "summer", "programme", "programmes", "program", "opportunities", "opportunity", "find", "me", "for", "the",
-               "and", "or", "in", "a", "an", "of", "uk", "london", "student", "students", "please", "any", "all", "some", "early", "first", "year", "scheme", "schemes", "roles", "role",
-               "finance", "financial", "tech", "technology", "not", "given", "none", "types", "wanted", "search", "request"}
-_SYNONYMS = {"tech": ["software", "engineering", "developer", "technology", "quant", "data", "technology"], "technology": ["software", "engineering", "developer", "quant", "data"],
-             "software": ["engineering", "developer", "technology", "quant"], "engineering": ["software", "developer", "technology"],
-             "quant": ["quantitative", "trading", "research", "developer", "quant dev"], "quantitative": ["quant", "trading", "research"],
-             "ib": ["investment banking", "banking", "advisory", "markets"], "banking": ["investment banking", "markets", "advisory"], "trading": ["markets", "trader", "quant"],
-             "data": ["analytics", "machine learning", "engineering"], "ai": ["machine learning", "data", "software"]}
-
-
-def _query_terms(query: str, interests: str) -> list[str]:
-    """The specific words in the request (not 'spring week' or 'finance'), widened a little so 'tech' also finds software, quant developer and quant roles."""
-    words = [w for w in re.findall(r"[a-z&]+", f"{query} {interests}".lower()) if w not in _QUERY_STOP and len(w) > 1]
-    out: list[str] = []
-    for w in words:
-        for t in [w] + _SYNONYMS.get(w, []):
-            if t not in out:
-                out.append(t)
-    return out
-
-
-def _trackr_lists_for(query: str, interests: str, types: list[str]) -> list[str]:
-    text = f"{query} {interests}"
-    tech, fin = bool(_TECH_WORDS.search(text)), bool(_FINANCE_WORDS.search(text))
-    sectors = ["tech"] if tech and not fin else ["finance"] if fin and not tech else ["finance", "tech"]
-    kinds = []
-    if any("spring" in str(t).lower() or "insight" in str(t).lower() for t in types):
-        kinds.append("spring")
-    if any("intern" in str(t).lower() for t in types):
-        kinds.append("intern")
-    if not kinds:
-        return []
-    return [u for u in TRACKR_LISTS if any(f"uk-{x}/" in u for x in sectors) and any(k in u for k in kinds)]
-
-
-async def _trackr_search(*, query: str, interests: str, types: list[str], eligibility_info: dict, stage_ok: set, context: str, now: datetime,
-                         known: set, say, lap, note) -> tuple[list[dict], dict]:
-    """The whole search in four steps: pick the Trackr lists, read every programme on them side by side, keep those that fit the request and the
-    student (one model read of each page, in batches), and return each with the address its Apply button leads to."""
-    lists = _trackr_lists_for(query, interests, types)
-    if not lists or not TRACKR_ONLY or not TRACKR_LISTS:
-        return [], {}
-    say(f"Reading Trackr: {', '.join(u.rsplit('/uk-', 1)[-1] for u in lists)}", 1)
-    pages = await _trackr_pages(lists, 16)
-    if not pages:
-        return [], {}
-    lap(f"{len(pages)} open or upcoming programmes read on Trackr")
-    # lenient match to the request: keep everything unless the request names something specific and enough programmes match it
-    terms = _query_terms(query, interests)
-    def hit(p):
-        hay = f"{p.get('title', '')} {p.get('content', '')[:1500]}".lower()
-        return sum(1 for t in terms if t in hay)
-    matched = [p for p in pages if hit(p) > 0] if terms else pages
-    chosen = matched if len(matched) >= 5 else pages
-    chosen = sorted(chosen, key=lambda p: -hit(p))[:80]
-    say("Checking each programme against your request and eligibility", 2)
-    slim = [{"url": p["url"], "title": p.get("title", ""), "content": p.get("content", "")} for p in chosen]
-    found = await _extract(slim, context, seconds=16)
-    by_url = {p["url"]: p for p in chosen}
-    lap(f"{len(found)} programmes read ({len(matched)} matched the request words)")
-
-    user_gender = _gender_key(eligibility_info.get("gender"))
-    my_uni = _norm(eligibility_info.get("university") or "")
-    grad = str(eligibility_info.get("graduation_year") or "")
-    out, seen, dropped, watch = [], set(), Counter(), []
-    for r, c in found:
-        p = by_url.get(r["url"])
-        if not p:
-            continue
-        key = (_norm(c.company), _norm(c.title), p["kind"])  # a company can run several different programmes (divisions, cities): keep each
-        if key in seen:
-            continue
-        if not p.get("apply_url"):
-            dropped["no application link found"] += 1
-            note(c.company, f"skipped (no application link on its Trackr page): {c.company} - {c.title[:50]}")
-            continue
-        closes = _parse_dt(p.get("closes")) or _parse_dt(c.deadline)
-        if closes and closes < now:
-            dropped["closed"] += 1
-            continue
-        wanted_genders = {_gender_key(g) for g in c.gender_requirement} - {""}
-        if "women" in c.restricted_to:
-            wanted_genders.add("female")
-        if "men" in c.restricted_to:
-            wanted_genders.add("male")
-        if wanted_genders and user_gender not in wanted_genders:
-            dropped["restricted to a gender you are not"] += 1
-            continue
-        if "specific_universities" in c.restricted_to and c.universities_allowed and my_uni and \
-                not any(_norm(u) and (_norm(u) in my_uni or my_uni in _norm(u)) for u in c.universities_allowed):
-            dropped["limited to other universities"] += 1
-            continue
-        if c.graduation_year_requirement and grad.isdigit() and int(grad) not in c.graduation_year_requirement:
-            dropped["other graduation year"] += 1
-            continue
-        if c.open_to and not (set(c.open_to) & stage_ok):
-            dropped["not open to your year of study"] += 1
-            note(c.company, f"skipped (not open to your year of study): {c.company} - {c.title[:50]}")
-            continue
-        seen.add(key)
-        assumed = closes is None
-        title = c.title if _norm(c.company) in _norm(c.title) else f"{c.company} {c.title}"
-        entry = {"title": title, "company": c.company, "url": p["apply_url"], "page_url": None, "apply_url": p["apply_url"], "type": p["kind"],
-                 "date": None, "deadline": (closes or now + timedelta(days=NO_DEADLINE_DAYS_WEB)).isoformat(), "deadline_assumed": assumed,
-                 "location": c.location, "online": c.online, "gender_requirement": c.gender_requirement, "graduation_year_requirement": c.graduation_year_requirement,
-                 "open_to": c.open_to, "restricted_to": c.restricted_to, "country": c.country, "field": c.field, "programme_year": c.programme_year,
-                 "match": "strong" if hit(p) else "partial", "score": 8 if hit(p) else 6, "alive": True, "source": "trackr",
-                 "open_status": "open" if p["status"] == "open" else "not_yet_open" if p["status"] == "soon" else "unknown",
-                 "known": f"web|{_norm(c.company)}|{p['kind']}" in known, "_hits": hit(p)}
-        (watch if p["status"] == "soon" else out).append(entry)
-    out.sort(key=lambda e: (e["known"], -e["_hits"], e["deadline"]))
-    watch.sort(key=lambda e: e["deadline"])
-    for e in out + watch:
-        e.pop("_hits", None)
-    note("", f"Trackr: {len(out)} open, {len(watch)} opening soon; dropped {dict(dropped)}")
-    return out, {"watch": watch, "dropped": dict(dropped)}
 
 
 async def _resolve_many(companies: list[Candidate], context: str, year: int, stage_word: str, type_words: str, seconds: float) -> list[tuple[dict, Candidate]]:
@@ -1178,15 +872,6 @@ def _apply_link(markup: str, base: str, title: str, company: str) -> str | None:
     skip = {w for w in re.findall(r"[a-z0-9]+", company.lower())} | _TITLE_NOISE
     words = {w for w in re.findall(r"[a-z0-9]+", title.lower()) if w not in skip and len(w) > 2}
     base_url = httpx.URL(base)
-    if _is_trackr(base):  # a Trackr programme page is about ONE programme: its "Apply now" button leads to the employer's application
-        for href, text in parser.found:
-            if href and re.match(r"\s*apply\b", text, re.I) and not _NOT_A_LINK.search(href):
-                try:
-                    target = str(base_url.join(href))
-                except Exception:
-                    continue
-                if target.startswith("http") and not _is_trackr(target):
-                    return target
     scored: dict[str, tuple[int, bool]] = {}
     for href, text in parser.found:
         if not href or href.startswith("#") or _NOT_A_LINK.search(href):
@@ -1219,37 +904,6 @@ def _apply_link(markup: str, base: str, title: str, company: str) -> str | None:
     if not named and len(ranked) > 1 and ranked[1][1][0] >= points - 1:
         return None
     return best
-
-
-async def _follow_trackr_apply(markup: str, base: str) -> str | None:
-    """The "Apply now" button of a Trackr programme page, when it goes through Trackr's own redirect: follow it and return where Trackr sends the student."""
-    parser = _Anchors()
-    try:
-        parser.feed(markup[:600_000])
-    except Exception:
-        return None
-    base_url = httpx.URL(base)
-    for href, text in parser.found:
-        if not href or not re.match(r"\s*apply\b", text, re.I) or _NOT_A_LINK.search(href):
-            continue
-        try:
-            target = str(base_url.join(href))
-        except Exception:
-            continue
-        if not target.startswith("http"):
-            continue
-        if not _is_trackr(target):
-            return target
-        try:
-            async with httpx.AsyncClient(timeout=6.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0 (compatible; Springly/1.0)"}) as client:
-                r = await client.get(target)
-            final = str(r.url)
-            if not _is_trackr(final) and final.startswith("http") and not _error_page(final, ""):
-                return final
-            print(f"[trackr] apply button {target} ended at {final} (status {r.status_code})", file=sys.stderr)
-        except Exception as ex:
-            print(f"[trackr] could not follow apply button {target}: {ex}", file=sys.stderr)
-    return None
 
 
 def _has_specific_link(e: dict) -> bool:
@@ -1289,7 +943,7 @@ def _is_trackr(url: str) -> bool:
         return False
 
 
-def _specific_url(url: str, allow_landing: bool = False) -> bool:
+def _specific_url(url: str) -> bool:
     """One role's own page: not a home page, careers hub, search box, results list or job-board/aggregator page."""
     if not url or not url.startswith("http"):
         return False
@@ -1307,17 +961,16 @@ def _specific_url(url: str, allow_landing: bool = False) -> bool:
         return False  # a sign-up list, not a role
     if parts and parts[-1].rsplit(".", 1)[0] in _DEAD_END:
         return False  # "your-application", "apply", "error": a how-to-apply, a bare form or an error page, not this role
-    if not allow_landing and parts and all(t in _LISTING_VOCAB for t in re.split(r"[-_.]+", parts[-1]) if t):
-        return False  # "our-programmes.html", "insight-programs": a list of programmes, not one of them (the last-resort fill accepts these)
+    if parts and all(t in _LISTING_VOCAB for t in re.split(r"[-_.]+", parts[-1]) if t):
+        return False  # "our-programmes.html", "insight-programs": a list of programmes, not one of them
     if parts and parts[-1] in _LISTING_WORDS or any(p in ("search", "search-results", "job-search") for p in parts):
         return False
     if query and _SEARCH_QUERY.search(query) and not re.search(r"(jobid|job_id|reqid|requisition|gh_jid|id)=", query, re.I):
         return False
-    return len(parts) >= 2 or bool(parts) and (bool(_ATS_HOSTS.search(str(u.host) + u.path)) or bool(re.search(r"(^|&)(jobs?|jobid|job_id|id|req\w*|position|posting)=\w+", query, re.I)))  # one page, but carrying a job id
+    return len(parts) >= 2 or bool(_ATS_HOSTS.search(str(u.host) + u.path)) and bool(parts)
 
 
 DROP_UNVERIFIED = os.environ.get("DROP_UNVERIFIED", "1") != "0"  # a page the site would not let us read, with no verified application link, is not shown
-RESCUE = os.environ.get("RESCUE_FILL", "1") != "0"  # when too few survive, add programmes from official company pages, clearly marked, rather than return nothing
 ALLOW_UNCHECKED = os.environ.get("ALLOW_UNCHECKED", "0") == "1"  # the old last resort: show programmes whose page was never opened
 
 
@@ -1325,31 +978,11 @@ def _unverified(e: dict) -> bool:
     return DROP_UNVERIFIED and e.get("open_status", "unknown") == "unknown" and not e.get("page_read") and not e.get("apply_url")
 
 
-def _official_site(company: str, url: str) -> bool:
-    """The employer's own website or its application system (tal.net, SmartRecruiters, Workday ...), never a list or job-board site."""
-    try:
-        u = httpx.URL(url)
-    except Exception:
-        return False
-    host = str(u.host).lower()
-    if _JOB_BOARDS.search(host) or _is_trackr(url):
-        return False
-    doms = company_sites.CURATED.get(company_sites.key(company), [])
-    if any(host == d or host.endswith("." + d) for d in doms):
-        return True
-    compact = re.sub(r"[^a-z0-9]", "", host + str(u.path).lower())
-    key = re.sub(r"[^a-z0-9]", "", _same_firm(company))
-    if len(key) >= 3 and key in compact:
-        return True
-    skip = {"group", "bank", "capital", "partners", "investment", "investments", "global", "management", "securities", "holdings", "international", "company"}
-    return any(w in compact for w in re.findall(r"[a-z0-9]+", (company or "").lower()) if len(w) >= 4 and w not in skip)
-
-
 def _link_ok(e: dict) -> bool:
     """True when the student would land on the actual application or programme page, not a general site."""
     if not APPLY_LINK_STRICT:
         return True
-    return any(u and _specific_url(u) and _official_site(e.get("company", ""), u) for u in (e.get("apply_url"), e.get("url")))
+    return _specific_url(e.get("apply_url") or "") or _specific_url(e.get("url") or "")
 
 
 def _programme_page(markup: str, base: str, title: str, company: str) -> str | None:
@@ -1385,10 +1018,7 @@ def _programme_page(markup: str, base: str, title: str, company: str) -> str | N
 
 _JOB_BOARDS = re.compile(r"(brightnetwork|gradcracker|ratemyplacement|indeed|linkedin|glassdoor|targetjobs|theguardian|prospects\.ac|milkround|wikijob|"
                         r"studentcareers|totaljobs|reed\.co|monster|jobsite|cv-library|findaphd|unitemps|handshake|youtube|reddit|facebook|medium\.com|"
-                        r"thestudentroom|savemoneycutcarbon|wallstreetoasis|efinancialcareers|ukstudentlife|fyntraq|jorb\.ai|icasfoundation|jooble|adzuna|ziprecruiter|"
-                        r"talent\.com|simplyhired|jobrapido|careerbuilder|joblift|notgoingtouni|successatschool|studentjob|ucas\.com|jobs\.ac|escapethecity|"
-                        r"graduatesfirst|graduate-jobs|jobsora|neuvoo|trovit|careerjet|jobted|whatjobs|bebee|jobbio|the-trackr|studentcircus|insidecareers|"
-                        r"allaboutcareers|the-inroad|inroad\.|simplytk|jointheintake|cluein|debut\.careers|gorizzume|higherin|offertutoring|ourgen|rateyourplacement|stepstone|glassdoor|payscale|trustpilot|quora|tiktok|instagram|twitter|x\.com)", re.I)
+                        r"thestudentroom|savemoneycutcarbon|wallstreetoasis|efinancialcareers|ukstudentlife)", re.I)
 
 
 async def _search_apply_page(company: str, title: str, current: str) -> str | None:
@@ -1533,8 +1163,6 @@ async def _check_open(pool: list[dict], now: datetime, seconds: float, on_item=N
             e["alive"] = alive
             link_check = None
             candidate = _apply_link(markup, e["url"], e.get("title", ""), e.get("company", "")) if alive and markup else None
-            if not candidate and alive and markup and _is_trackr(e["url"]):
-                candidate = await _follow_trackr_apply(markup, e["url"])
             if not candidate and alive and markup:  # a hub page: follow its link to this programme's own page, and look for the Apply button there
                 sub = _programme_page(markup, e["url"], e.get("title", ""), e.get("company", ""))
                 if sub:
@@ -1689,44 +1317,6 @@ Programmes must be open to this student's stage. AVOID: {stage_avoid}.
 CV excerpt: {cv_object['text'][:1200]}"""
     context = f"Today is {now:%Y-%m-%d}. The student graduates in {grad or 'unknown'} and is based in {location}."
 
-    # Fast path: Trackr only. Falls through to the open-web search below only when Trackr gives nothing at all.
-    lap(f"build {BUILD}: Trackr only={TRACKR_ONLY}, {len(TRACKR_LISTS)} Trackr lists, sites-only={SITES_ONLY}", keep=False)
-    print(f"[search] build {BUILD}: Trackr only={TRACKR_ONLY}, {len(TRACKR_LISTS)} Trackr lists configured, sites-only={SITES_ONLY}, degree apprenticeships asked={wants_da}, types={types}", file=sys.stderr)
-    if TRACKR_ONLY and TRACKR_LISTS and not SITES_ONLY and not wants_da:
-        try:
-            known_now = set(KNOWN.get() if KNOWN.get() is not None else json.loads(os.environ.get("KNOWN_OPPS", "[]")))
-        except ValueError:
-            known_now = set()
-        try:
-            got, extra = await _trackr_search(query=query or "", interests=interests or "", types=types, eligibility_info=eligibility_info, stage_ok=stage_ok,
-                                              context=context, now=now, known=known_now, say=say, lap=lap, note=note)
-        except Exception as e:
-            print(f"[search] Trackr search failed, using the web search instead: {e}", file=sys.stderr)
-            lap(f"Trackr search failed ({type(e).__name__}: {str(e)[:120]}), using the web search instead")
-            got, extra = [], {}
-        watch_items = (extra or {}).get("watch", [])
-        if got or watch_items:
-            fresh = [e for e in got if not e["known"]]
-            kept = (fresh + [e for e in got if e["known"]])[:TRACKR_SHOW]
-            for e in kept:
-                bits = ["Applications are open now." if e["open_status"] == "open" else "Check the page to confirm applications are open."]
-                groups = [GROUP_WORDS[g] for g in e.get("restricted_to", []) if g in GROUP_WORDS]
-                if groups:
-                    bits.append("Check you qualify: for " + ", ".join(groups) + ".")
-                if e["known"]:
-                    bits.append("Already in My opportunities.")
-                e["note"] = " ".join(bits)
-            for e in watch_items[:TRACKR_SHOW // 3]:
-                opens = (e.get("opens_on") or "")[:10]
-                e.update(watch=True, deadline=None, deadline_assumed=False, note="Applications are not open yet. The agent will watch the page and book your application when it opens.")
-                kept.append(e)
-            shown.extend(kept)
-            lap(f"{len(kept)} returned from Trackr ({time_module.monotonic() - t_in:.0f}s since the call began)")
-            kept[0]["diag"] = f"Trackr: {len(got)} open, {len(watch_items)} soon; dropped {(extra or {}).get('dropped')}"
-            return kept
-        print("[search] Trackr gave nothing usable: using the open-web search", file=sys.stderr)
-        lap(f"Trackr gave nothing usable (lists tried: {_trackr_lists_for(query or '', interests or '', types)}), using the web search instead")
-
     # 1. Many different searches, so we see lots of programmes
     student_country = "United Kingdom"
     plan_system = f"""You plan web searches to find as many early-careers opportunities as possible for this student.
@@ -1753,9 +1343,6 @@ Also list 25 to 30 real employers, names only, that run the wanted programme typ
         plan_system += """
 
 IMPORTANT: the web is NOT searched at large. Only each employer's own website is searched, so the employer list is the whole search. Leave `queries` empty. If the search request names one or more companies, list ONLY those companies (spelled as the company writes its name). Otherwise list 30 real employers, most relevant first, covering the target fields as widely as you can."""
-    if SEED_COMPANIES:
-        plan_system += ("\n\nKNOWN EMPLOYERS: when choosing employers, prefer these (spelled exactly like this) over names you recall yourself, "
-                        "and take the ones that fit the target fields: " + "; ".join(SEED_COMPANIES))
     # Start searching at once with the obvious queries while the model works out the cleverer ones
     year = now.year + 1
     basic = [f"{t} {year} {location}" for t in types]
@@ -1771,7 +1358,6 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         looking["queries"] = list(basic)
         say(f"Searching the web now ({len(basic)} searches) while I plan more", 1)
         basic_job = asyncio.ensure_future(_search_many(basic, per_query=10, seconds=14))
-    trackr_job = None  # Trackr is read first, at the top (see _trackr_search); this flow is the fallback
     try:
         plan = await asyncio.wait_for(ask([{"role": "system", "content": plan_system},
                                            {"role": "user", "content": query or "Find opportunities for me"}], SearchPlan, model=FAST_MODEL), PLAN_TIMEOUT)
@@ -1781,16 +1367,9 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     except Exception as e:
         print(f"[search] planning failed, using simple queries: {e}", file=sys.stderr)
         queries, employers = [], []
-    if not query.strip():  # an open search: always include the big names, and a few random ones from the wide list (a search that names a field or a company is left alone)
+    if not query.strip():  # an open search: always include the big names too (a search that names a field or a company is left alone)
         have_firms = {_same_firm(n) for n in employers}
-        extra_always = [n for n in ALWAYS_EMPLOYERS if _same_firm(n) not in have_firms]
-        have_firms |= {_same_firm(n) for n in extra_always}
-        pool_seed = [n for n in SEED_COMPANIES if _same_firm(n) not in have_firms]
-        sample = random.sample(pool_seed, min(SEED_SAMPLE, len(pool_seed)))
-        if SITES_ONLY:
-            employers = (employers + extra_always + sample)[:MAX_EMPLOYERS]
-        else:  # the web is searched at large: the employers are support points, so fewer of them, with all three sources represented
-            employers = (employers[:12] + extra_always[:14] + sample[:6])[:SUPPORT_EMPLOYERS]
+        employers = (employers + [n for n in ALWAYS_EMPLOYERS if _same_firm(n) not in have_firms])[:MAX_EMPLOYERS]
     if SITES_ONLY:
         queries = []
         if not employers:
@@ -1813,25 +1392,15 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     stage_word = STAGE_WORDS.get(next(iter(stage_ok - {"any_undergraduate"}), ""), "")
     stubs = [Candidate(index=0, company=n, title="", type=wanted, page_is_this_company_only=False, location="Unknown") for n in employers]
     print(f"[search] {len(stubs)} employers to look up directly: {', '.join(employers)}", file=sys.stderr)
+    employer_job = asyncio.ensure_future(_resolve_many(stubs, context, now.year + 1, stage_word, " or ".join(types), min(34, max(left(30), 8)))) if stubs else None
+
+    more = await _search_many(queries, per_query=10, seconds=min(14, max(left(40), 6))) if queries else []
     try:
-        tracked = await asyncio.wait_for(asyncio.shield(trackr_job), max(min(12, left(40)), 3)) if trackr_job else []
+        first = await asyncio.wait_for(asyncio.shield(basic_job), 3) if basic_job else []
     except Exception:
-        tracked = []
-    trackr_only = TRACKR_FAST and len(tracked) >= 8  # Trackr named enough programmes: the open web is only the fallback
-    if trackr_only:
-        if basic_job:
-            basic_job.cancel()
-        print(f"[search] Trackr gave {len(tracked)} programme pages: using Trackr only (no open-web or per-employer searches)", file=sys.stderr)
-        employer_job, more, first = None, [], []
-    else:
-        employer_job = asyncio.ensure_future(_resolve_many(stubs, context, now.year + 1, stage_word, " or ".join(types), min(34, max(left(30), 8)))) if stubs else None
-        more = await _search_many(queries, per_query=10, seconds=min(14, max(left(40), 6))) if queries else []
-        try:
-            first = await asyncio.wait_for(asyncio.shield(basic_job), 3) if basic_job else []
-        except Exception:
-            first = []
+        first = []
     seen_urls, results = set(), []
-    for r in list(tracked) + list(first) + list(more):  # Trackr pages first: they name the programmes and their dates
+    for r in list(first) + list(more):
         if r.get("url") not in seen_urls:
             seen_urls.add(r.get("url"))
             results.append(r)
@@ -1854,15 +1423,12 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
             queued.add(key)
             to_resolve.append(c)
     try:
-        resolved = await _resolve_many(to_resolve[:20], context, now.year + 1, stage_word, " or ".join(types), min(10, max(left(14), 4))) if (to_resolve and left(14) > 5 and not trackr_only) else []
+        resolved = await _resolve_many(to_resolve[:20], context, now.year + 1, stage_word, " or ".join(types), min(10, max(left(14), 4))) if (to_resolve and left(14) > 5) else []
     except Exception as e:
         print(f"[search] list-page lookups failed: {e}", file=sys.stderr)
         resolved = []
     from_employers = []
-    if employer_job and TRACKR_FAST and len(tracked) >= 8:  # Trackr already named the programmes: skip the slow one-search-per-bank lookups
-        employer_job.cancel()
-        print(f"[search] Trackr gave {len(tracked)} programme pages; employer lookups skipped for speed", file=sys.stderr)
-    elif employer_job:
+    if employer_job:
         try:
             from_employers = await asyncio.wait_for(asyncio.shield(employer_job), max(left(14), 0.5))
         except Exception as e:
@@ -1882,12 +1448,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     except ValueError:
         known = set()
     entries, seen, dropped, wrong_types = [], set(), Counter(), Counter()
-    def _page_quality(rc):  # the same programme often turns up on several pages: keep the company's own specific page, not whichever came first
-        r, c = rc
-        u = r.get("url") or ""
-        return (not (_specific_url(u) and _official_site(c.company, u)), not _official_site(c.company, u))
-
-    for r, c in sorted(direct + resolved + from_employers, key=_page_quality):
+    for r, c in direct + resolved + from_employers:
         key = (_norm(c.company), c.type)  # one entry per company and kind of programme
         if key in seen:
             dropped["same company twice"] += 1
@@ -1966,7 +1527,6 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
             "known": already_have,
         })
     lap(f"{len(entries)} distinct open programmes" + (f"  (dropped: {dict(dropped)})" if dropped else ""))
-    all_entries = list(entries)  # everything of the wanted type, before the relevance filter: the last-resort fill draws on it
     if wrong_types:
         print(f"[search] wanted {types}; the other kinds found: {dict(wrong_types)}", file=sys.stderr)
     if dropped:
@@ -1983,10 +1543,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     scores = await _rank(entries, profile_text, seconds=min(18, max(left(18), 8)))
     for n, e in enumerate(entries):
         s = scores.get(n)
-        e["score"], e["why"] = (s.score, s.reason) if s else (PARTIAL_MIN_SCORE, "")  # unscored (the scorer ran out of time or failed): neutral, never a reason to drop it
-    if len(scores) < len(entries):
-        print(f"[search] the relevance scorer answered for {len(scores)} of {len(entries)} programmes; the rest are kept as neutral", file=sys.stderr)
-        trail.append(f"relevance scoring covered {len(scores)} of {len(entries)}")
+        e["score"], e["why"] = (s.score, s.reason) if s else (3, "")
     for n, e in enumerate(entries):
         e["match"] = scores[n].match if n in scores else "partial"  # the scorer ran out of time: it can only fill a gap, never push out a strong match
     for e in entries:
@@ -2103,39 +1660,8 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
                     tried.add(id(e))
                     have.add(_same_firm(e["company"]))
         lap(f"{len(usable)} after adding the best unchecked ones to reach the minimum")
-    # Never end with nothing: if too few survived, add programmes of the wanted type from official company sites, marked clearly.
-    # They may be the company's programme page rather than the application itself, and the note says so.
-    if RESCUE and len(usable) < MIN_WANTED:
-        usable = _one_per_company(usable)
-        have = {_same_firm(u["company"]) for u in usable + upcoming}
-
-        def best_link(e):
-            for u in (e.get("apply_url"), e.get("url")):
-                if u and _specific_url(u, allow_landing=True) and _official_site(e.get("company", ""), u):
-                    return u
-            return None
-
-        ranked = sorted([e for e in all_entries if not e.get("known") and _same_firm(e["company"]) not in have and e.get("alive") is not False
-                         and e.get("open_status") != "closed" and not (e.get("for_year") and e["for_year"] < first_year) and best_link(e)],
-                        key=lambda e: (e.get("match") != "strong", -e.get("score", 0), e["deadline"]))
-        cands = _one_per_company(ranked)[: (MIN_WANTED - len(usable)) * 3 + 3]
-        links = {id(e): best_link(e) for e in cands}
-        checks = await asyncio.gather(*[asyncio.wait_for(_fetch_page_full(links[id(e)]), 8) for e in cands], return_exceptions=True)
-        for e, res in zip(cands, checks):
-            if len(usable) >= MIN_WANTED:
-                break
-            if isinstance(res, Exception):
-                res = (True, "", "")  # slow or blocked: not proof it is dead
-            if not res[0]:
-                note(e["company"], f"not added (last resort), the link is dead: {links[id(e)]}")
-                continue
-            e["url"], e["alive"], e["fill"] = links[id(e)], True, "rescue"
-            e["open_status"] = e.get("open_status") if e.get("open_status") in ("open", "not_yet_open") else "unknown"
-            usable.append(e)
-            note(e["company"], f"added as a last resort (company page, application link not confirmed): {links[id(e)]}")
-        lap(f"{len(usable)} after the last-resort fill from company pages")
     # confirmed-open programmes first, then the ones we could not confirm
-    FILL_ORDER = {None: 0, "loose": 1, "known": 2, "outside": 3, "known_other": 4, "rescue": 5}
+    FILL_ORDER = {None: 0, "loose": 1, "known": 2, "outside": 3, "known_other": 4}
     usable.sort(key=lambda e: (FILL_ORDER[e.get("fill")], e["match"] != "strong", e.get("open_status") != "open", not _has_specific_link(e), -e["score"], e["deadline"]))
     usable = _one_per_company(usable)
     taken = {_same_firm(u["company"]) for u in usable}
@@ -2147,7 +1673,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     if gone:
         trail.append(f"{gone} dropped when their pages were checked (dead link, closed or the wrong year)")
     for e in kept:
-        if e.get("apply_url") and e["apply_url"] != e.get("url") and _official_site(e.get("company", ""), e["apply_url"]):  # the programme's own Apply button, not the page that mentioned it
+        if e.get("apply_url") and e["apply_url"] != e.get("url"):  # the programme's own Apply button, not the page that mentioned it
             e["page_url"], e["url"] = e.get("url"), e["apply_url"]
         notes = []
         if e.get("open_status") == "open":
@@ -2159,8 +1685,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
             if groups:
                 notes.append("Check you qualify: for " + ", ".join(groups) + ".")
         notes.append({"loose": "A looser match for your interests.", "outside": "Outside your usual interests, shown so you have enough to choose from.",
-                      "known": "Already in My opportunities.", "known_other": "Already in My opportunities.",
-                      "rescue": "This is the company's own programme page. A direct application link was not found, so look for the Apply button there."}.get(e.get("fill"), ""))
+                      "known": "Already in My opportunities.", "known_other": "Already in My opportunities."}.get(e.get("fill"), ""))
         e["note"] = " ".join(n for n in notes if n)
         e.pop("_snippet", None)
         note(e['company'], f"returned ({e['match']}, {e['score']}/10, {e.get('open_status', 'unknown')}): {e['company']} - {e['title'][:50]} [{e.get('field', '')}]")
