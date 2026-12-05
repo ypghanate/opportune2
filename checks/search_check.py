@@ -262,3 +262,34 @@ assert _r == "https://apply.deshaw.com/x?jobs=1", _r
 print("follow apply ok")
 assert server._trackr_closed("Morgan Stanley Closed Opens 01 Oct 2026") and not server._trackr_closed("Open Applications close in 106 days") and not server._trackr_closed("Soon")
 print("trackr closed ok")
+
+# ---- Trackr-only search: lists chosen by sector and kind, lenient query match, eligibility, apply address returned
+assert server._trackr_lists_for("quant", "", ["spring week"]) == [], "no lists configured, nothing chosen"
+server.TRACKR_LISTS = [f"https://app.the-trackr.com/uk-{s}/{k}" for s in ("finance", "tech") for k in ("spring-weeks", "summer-internships")]
+assert server._trackr_lists_for("software engineering", "", ["spring week"]) == ["https://app.the-trackr.com/uk-tech/spring-weeks"]
+assert server._trackr_lists_for("investment banking", "", ["internship"]) == ["https://app.the-trackr.com/uk-finance/summer-internships"]
+assert len(server._trackr_lists_for("", "", ["spring week", "internship"])) == 4
+assert server._query_terms("spring week tech", "") == [] and "developer" in server._query_terms("quant", "") and "software" in server._query_terms("software engineering", "")
+assert server._trackr_status("UK Finance Open Applications close in 106 days") == "open" and server._trackr_status("Closed Opens 01 Oct 2026") == "closed"
+assert server._trackr_date("Opened 22 Oct 2026 Closes 21 Mar 2027", "Closes").startswith("2027-03-21") and server._trackr_date("Opened 22 Oct 2026 Closes 21 Mar 2027", "Opens|Opened").startswith("2026-10-22")
+_pages = [{"url": f"https://app.the-trackr.com/programme/{i}/x", "kind": "spring week", "status": "open", "title": t, "content": c, "apply_url": a, "opens": None, "closes": server._trackr_date("Closes 21 Mar 2099", "Closes")}
+          for i, (t, c, a) in enumerate([("Lazard 2027 Spring Insight", "software engineering insight", "https://lazard.tal.net/vx/jobs/1"), ("Citi 2027 Spring Insight", "software engineering for penultimate year", "https://jobs.citi.com/job/2"),
+                                         ("Nomura Spring Insight", "software engineering", None), ("Bakery spring week", "bread", "https://bakery.example/apply/9")])]
+async def fake_pages(lists, seconds): return list(_pages)
+server._trackr_pages = fake_pages
+async def ask2(messages, schema, model=None, max_tokens=8192):
+    import json as _j
+    payload = _j.loads(messages[1]["content"])
+    names = {"Lazard": ("Lazard", ["first_year"]), "Citi": ("Citi", ["penultimate_year"]), "Nomura": ("Nomura", []), "Bakery": ("Bakery", [])}
+    out = []
+    for p in payload:
+        for k, (co, ot) in names.items():
+            if k in p["title"]:
+                out.append(C(index=p["index"], company=co, title=p["title"], type="spring week", page_is_this_company_only=True, location="London", open_to=ot))
+    return server.Candidates(opportunities=out)
+server.ask = ask2
+_t = asyncio.run(server.search_opportunities(cv_file_path="x", interests="tech", eligibility_info={"graduation_year": 2029, "location": "London", "year_of_study": "first year"}, query="software engineering", types=["spring week"]))
+_cos = [e["company"] for e in _t]
+assert _cos == ["Lazard", "Bakery"], _cos  # Citi is penultimate-year only, Nomura has no apply link; with fewer than 5 matches the rest are kept (lenient) but listed after the matches
+assert _t[0]["url"] == "https://lazard.tal.net/vx/jobs/1" and _t[0]["page_url"] is None and "trackr" not in _t[0]["url"], _t[0]
+print("trackr-only search ok")
