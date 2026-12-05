@@ -148,7 +148,8 @@ async def ask(messages: list[dict], schema: type[BaseModel], model: str | None =
             capacity.simulate("claude")
             return await llm.messages.create(model=model or MODEL, max_tokens=max_tokens, messages=chat, tools=tools, **kwargs)
         except Exception as e:
-            capacity.note(e)
+            if not (forced and isinstance(e, BadRequestError) and "tool_choice" in str(e)):  # handled below, not a key or credit problem
+                capacity.note(e)
             raise
 
     if FORCE_TOOL:
@@ -378,11 +379,18 @@ class SearchPlan(BaseModel):
     employers: list[str] = Field(default=[], description="25 to 30 real employers (company names only) known to run the wanted kind of programme for this student's stage, spread over their interests")
 
 
+_SPRING_LIKE = re.compile(r"\b(spring[\s-]*(week|insight|into|programme|program|internship|discovery)|insight[\s-]*(week|day|programme|program|internship|experience|scheme)|"
+                          r"early[\s-]*(insight|careers?[\s-]*insight|discovery|bird)|discovery[\s-]*(week|day|programme|program)|taster|immersion[\s-]*(week|day|programme)|"
+                          r"first[\s-]*year[\s-]*(programme|program|insight|experience|scheme)|launchpad)\b", re.I)
+
+
 class Candidate(BaseModel):
     index: int = Field(description="The 'index' of the search result this came from")
     company: str = Field(description="The ONE employer running this programme, e.g. 'Goldman Sachs'. Never a job board or a list site")
     title: str = Field(default="", description="Programme name, e.g. 'Spring into Banking 2027' or 'Software Engineering Summer Internship 2027'")
-    type: Literal["spring week", "internship", "degree apprenticeship", "hackathons", "talk", "networking", "research", "other_competitions", "other"]
+    type: Literal["spring week", "internship", "degree apprenticeship", "hackathons", "talk", "networking", "research", "other_competitions", "other"] = Field(
+        description="'spring week' covers ALL first-year / early taster programmes under any name: spring week, spring insight, insight week, insight day, insight programme, "
+                    "early insight, early careers insight, discovery programme, taster, immersion, spring into X, launchpad for first years")
     page_is_this_company_only: bool = Field(
         description="true if the result's page is about this one company's programme (the company's careers page, its application page, "
         "or a job board page for this single role). false if the page lists several companies or roles"
@@ -438,6 +446,8 @@ class Candidate(BaseModel):
     def _fill_title(self):
         if not (self.title or "").strip():
             self.title = f"{self.company} {self.type}".strip()
+        if self.type in ("other", "internship") and _SPRING_LIKE.search(self.title or ""):
+            self.type = "spring week"  # insight weeks, early insight, tasters and the like are spring weeks under another name
         return self
 
 
@@ -1316,7 +1326,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         known = set(KNOWN.get() if KNOWN.get() is not None else json.loads(os.environ.get("KNOWN_OPPS", "[]")))  # programmes this student already has (any status)
     except ValueError:
         known = set()
-    entries, seen, dropped = [], set(), Counter()
+    entries, seen, dropped, wrong_types = [], set(), Counter(), Counter()
     for r, c in direct + resolved + from_employers:
         key = (_norm(c.company), c.type)  # one entry per company and kind of programme
         if key in seen:
@@ -1328,6 +1338,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
             continue
         if c.type not in types:  # only the kinds of programme the student asked for
             dropped["not a wanted type"] += 1
+            wrong_types[c.type] += 1
             continue
         already_have = f"web|{_norm(c.company)}|{c.type}" in known  # kept aside: only shown if there are too few new ones
         start, deadline = _parse_dt(c.date), _parse_dt(c.deadline)
@@ -1387,6 +1398,8 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
             "known": already_have,
         })
     lap(f"{len(entries)} distinct open programmes" + (f"  (dropped: {dict(dropped)})" if dropped else ""))
+    if wrong_types:
+        print(f"[search] wanted {types}; the other kinds found: {dict(wrong_types)}", file=sys.stderr)
     if dropped:
         trail.append("dropped: " + ", ".join(f"{n} {why}" for why, n in dropped.most_common(5)))
 
@@ -1485,6 +1498,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
                 continue
             if not _link_ok(e):
                 nolink += 1
+                print(f"[search] dropped (extra), only a general page: {e['company']} {e['url']}", file=sys.stderr)
                 continue
             if e.get("open_status") == "not_yet_open":
                 upcoming.append(e)
@@ -1501,6 +1515,8 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
             for e in _one_per_company([x for x in spares if id(x) not in tried and _same_firm(x["company"]) not in have]):
                 if len(usable) >= MIN_WANTED:
                     break
+                if e.get("deadline") and e.get("url") and not _link_ok(e):
+                    print(f"[search] not added, only a general page: {e['company']} {e['url']}", file=sys.stderr)
                 if e.get("deadline") and e.get("url") and _link_ok(e):
                     e["fill"], e["open_status"] = tag, "unknown"
                     usable.append(e)
@@ -1548,6 +1564,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         if not results and not from_employers:
             return [{"error": "The web search returned nothing. Check your TAVILY_API_KEY and try again."}]
         return [{"error": "No open programmes matched your interests and search. Try broader interests on your profile, or a broader search. " + "; ".join(trail)}]
+    print("[search] summary: " + "; ".join(trail), file=sys.stderr)
     kept[0]["diag"] = "; ".join(trail)  # carried on the first result; the runner reads it and does not store it
     return kept
 

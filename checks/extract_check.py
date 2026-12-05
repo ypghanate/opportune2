@@ -30,4 +30,10 @@ assert list(creds.scopes) == ["https://www.googleapis.com/auth/calendar"], creds
 no_scopes = {k: v for k, v in old.items() if k != "scopes"}
 assert list(google_oauth.credentials_from(json.dumps(no_scopes)).scopes) == google_oauth.SCOPES
 print("5. refresh uses the scopes the student granted ok")
+for t in ("Spring Insight 2027", "Early Insight Programme", "Insight Week for first years", "Discovery Day 2027", "Spring into Banking", "Technology Taster", "Open Insight Day", "EMEA Early Careers Insight"):
+    assert server.Candidate.model_validate({**base, "type": "other", "title": t}).type == "spring week", t
+for t in ("Summer Analyst Internship 2027", "Software Engineering Placement"):
+    assert server.Candidate.model_validate({**base, "type": "internship", "title": t}).type == "internship", t
+assert server.Candidate.model_validate({**base, "type": "hackathons", "title": "Spring Insight Hackathon"}).type == "hackathons"
+print("6. insight, early insight and similar programmes count as spring weeks ok")
 print("ALL EXTRACT CHECKS PASSED")
