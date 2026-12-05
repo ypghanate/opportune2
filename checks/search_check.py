@@ -139,6 +139,13 @@ def _apply_link_checks():
     assert server._apply_link(trackr, "https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight", "Technology Spring Insight Glasgow", "Morgan Stanley") == "https://morganstanley.tal.net/vx/candidate/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB"
     assert server._link_ok({"url": "https://acme.com/careers", "apply_url": "https://boards.greenhouse.io/acme/jobs/1"})
     assert not server._link_ok({"url": "https://acme.com/careers"})
+    for bad in ("https://careers.db.com/students-graduates/your-application/", "https://recruitment.macquarie.com/en_US/careers/Error", "https://acme.com/careers/apply"):
+        assert not server._specific_url(bad), bad
+    assert server._error_page("https://recruitment.macquarie.com/en_US/careers/Error", "<html>")
+    assert server._error_page("https://x.com/a/b", "<html><head><title>Error</title></head>")
+    assert server._error_page("https://x.com/a/b", "<title>Page not found | Acme</title>")
+    assert server._error_page("https://x.com/a/b", "<title>This job is no longer available</title>")
+    assert not server._error_page("https://x.com/a/b", "<title>Spring Insight 2027 | Acme Careers</title>")
     print("apply-link checks ok")
 
 

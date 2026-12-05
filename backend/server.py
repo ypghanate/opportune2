@@ -892,6 +892,23 @@ _SEARCH_QUERY = re.compile(r"(^|&)(q|query|keyword|keywords|search|searchterm|te
 _LISTING_VOCAB = {"our", "early", "career", "careers", "insight", "insights", "student", "students", "graduate", "graduates", "undergraduate", "programme", "programmes",
                   "program", "programs", "opportunities", "opportunity", "internship", "internships", "pre", "scheme", "schemes", "apprenticeship", "apprenticeships",
                   "talent", "campus", "uk", "emea", "europe", "and", "the", "for", "html", "htm", "aspx", "php"}
+_DEAD_END = {"your-application", "your-applications", "application", "applications", "apply", "apply-now", "how-to-apply", "error", "errors", "404", "not-found", "notfound",
+             "page-not-found", "unavailable", "expired", "oops", "login", "sign-in", "register", "accessdenied", "access-denied"}
+_ERROR_TITLE = re.compile(r"^\W*(error|404|oops|sorry)\b|not found|no longer (available|open|accepting)|can.?t be found|has expired|unavailable|access denied", re.I)
+
+
+def _error_page(final_url: str, markup: str) -> bool:
+    """A page that loaded but is an error or an expired-posting notice (many career systems answer 200 for those)."""
+    try:
+        path = httpx.URL(final_url).path.lower().rstrip("/").rsplit("/", 1)[-1]
+    except Exception:
+        path = ""
+    if path in _DEAD_END and path not in ("apply", "application", "applications", "apply-now", "register", "login", "sign-in", "your-application"):
+        return True
+    m = re.search(r"<title[^>]*>(.*?)</title>", markup[:20000] or "", re.I | re.S)
+    return bool(m and _ERROR_TITLE.search(" ".join(m.group(1).split())))
+
+
 _LISTING_WORDS = {"search", "search-results", "results", "listings", "listing", "vacancies", "all-jobs", "job-search", "find-a-job", "browse"}
 
 
@@ -916,6 +933,8 @@ def _specific_url(url: str) -> bool:
     query = u.query.decode() if isinstance(u.query, bytes) else str(u.query or "")
     if parts and re.search(r"(^|-)(faq|faqs|help|about|contact|blog|news|events|insights?-?faq|how-to-apply|application-process|hiring-process|process)(-|$)", parts[-1]) and not _ATS_HOSTS.search(str(u.host)):
         return False  # an explainer page about applying, not the application
+    if parts and parts[-1].rsplit(".", 1)[0] in _DEAD_END:
+        return False  # "your-application", "apply", "error": a how-to-apply, a bare form or an error page, not this role
     if parts and all(t in _LISTING_VOCAB for t in re.split(r"[-_.]+", parts[-1]) if t):
         return False  # "our-programmes.html", "insight-programs": a list of programmes, not one of them
     if parts and parts[-1] in _LISTING_WORDS or any(p in ("search", "search-results", "job-search") for p in parts):
@@ -1012,6 +1031,8 @@ async def _link_alive(url: str) -> bool:
         if r.status_code in (404, 410):
             return False
         final = httpx.URL(str(r.url))
+        if "html" in r.headers.get("content-type", "html") and r.status_code < 400 and _error_page(str(r.url), r.text):
+            return False
         return not (final.host == httpx.URL(url).host and len(final.path) <= 1)
     except Exception:
         return False  # an application link we cannot reach is not worth swapping in
@@ -1034,6 +1055,8 @@ async def _fetch_page_full(url: str) -> tuple[bool, str, str]:
             return False, "", ""
         if "html" not in response.headers.get("content-type", "html"):
             return True, "", ""
+        if _error_page(str(response.url), response.text):
+            return False, "", ""
         return True, _page_text(response.text), response.text
     except Exception:  # a slow or odd career site is not proof the link is dead; only a clear 404 or a redirect to the home page is
         return True, "", ""
