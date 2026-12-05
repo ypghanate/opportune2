@@ -676,7 +676,8 @@ async def _site_pages(companies: list[Candidate], queries: list[str], seconds: f
 
 
 TRACKR_LISTS = [u.strip() for u in os.environ.get("TRACKR_LISTS", "https://app.the-trackr.com/uk-finance/spring-weeks").split(",") if u.strip()]  # list pages read for which programmes exist; "" turns it off
-TRACKR_MAX = int(os.environ.get("TRACKR_MAX", "40"))  # programme pages followed per search
+TRACKR_FAST = os.environ.get("TRACKR_FAST", "1") != "0"  # with enough Trackr pages, skip the per-employer lookups (the slowest stage)
+TRACKR_MAX = int(os.environ.get("TRACKR_MAX", "24"))  # programme pages followed per search
 
 
 def _trackr_links(markup: str, base: str, kind: str = "programme") -> list[str]:
@@ -691,6 +692,12 @@ def _trackr_links(markup: str, base: str, kind: str = "programme") -> list[str]:
         if httpx.URL(u).host == httpx.URL(base).host and u not in out:
             out.append(u)
     return out
+
+
+def _trackr_closed(text: str) -> bool:
+    """Trackr marks each programme Open, Soon or Closed near the top of its page."""
+    head = (text or "")[:500]
+    return bool(re.search(r"\bclosed\b", head, re.I)) and not re.search(r"\bopen\b", head, re.I)
 
 
 async def _trackr_pages(seconds: float) -> list[dict]:
@@ -741,6 +748,9 @@ async def _trackr_pages(seconds: float) -> list[dict]:
                 return {"url": u, "title": " ".join((title.group(1) if title else "").split())[:160], "content": _page_text(resp.text)[:1500]}
 
         pages = [p for p in await _within([one(u) for u in links], seconds) if p and (p["content"] or p["title"])]
+        before = len(pages)
+        pages = [p for p in pages if not _trackr_closed(p["content"])]  # a closed programme costs a model call and a page check for nothing
+        print(f"[trackr] {before - len(pages)} closed programmes left out", file=sys.stderr)
     print(f"[trackr] {len(pages)} of {len(links)} programme pages read", file=sys.stderr)
     if pages:
         _remember("trackr", "pages", pages, 360)
@@ -1601,7 +1611,10 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         print(f"[search] list-page lookups failed: {e}", file=sys.stderr)
         resolved = []
     from_employers = []
-    if employer_job:
+    if employer_job and TRACKR_FAST and len(tracked) >= 8:  # Trackr already named the programmes: skip the slow one-search-per-bank lookups
+        employer_job.cancel()
+        print(f"[search] Trackr gave {len(tracked)} programme pages; employer lookups skipped for speed", file=sys.stderr)
+    elif employer_job:
         try:
             from_employers = await asyncio.wait_for(asyncio.shield(employer_job), max(left(14), 0.5))
         except Exception as e:

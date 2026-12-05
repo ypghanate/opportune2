@@ -3,7 +3,7 @@ import asyncio, os, sys, json, tempfile, base64
 from datetime import datetime, timedelta, timezone
 tmp = tempfile.mkdtemp()
 os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x", JWT_SECRET="j", TOKEN_ENC_KEY="k", DATA_DIR=tmp, SHOT_ROOT=tmp)
-sys.path.insert(0, "/home/claude/opp2/backend")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 import db, server
 
 UTC = timezone.utc

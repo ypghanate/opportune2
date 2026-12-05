@@ -1,6 +1,7 @@
 """Runs every offline check and prints one line each. Usage: python3 checks/run_all.py   (from anywhere)
 These use a fake calendar, fake Claude and fake Tavily and a throwaway database: no real keys, no money, nothing real is touched."""
 import os, subprocess, sys, time
+os.environ.setdefault("PULSE_CACHE_S", "0")  # the checks look at the pulse straight after changing things
 
 here = os.path.dirname(os.path.abspath(__file__))
 # pg_check.py needs a real Postgres (DATABASE_URL) and the *_check5/fetch/sched files are older one-off scripts: run only the main ones

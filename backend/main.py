@@ -541,8 +541,17 @@ async def agent_enabled(body: AgentSwitch, user=Depends(current_user)):
 
 @app.get("/api/agent/pulse")
 def agent_pulse(user=Depends(current_user)):
-    """Small and cheap: the 'agent is awake' bar polls this every 20 seconds."""
-    return autopilot.pulse(user["id"])
+    """Small and cheap: the 'agent is awake' bar polls this every 15 seconds. Several database reads, so the answer is kept for 10 seconds."""
+    hit = _pulse_cache.get(user["id"])
+    if hit and time.monotonic() - hit[0] < PULSE_CACHE_S:
+        return hit[1]
+    out = autopilot.pulse(user["id"])
+    _pulse_cache[user["id"]] = (time.monotonic(), out)
+    return out
+
+
+PULSE_CACHE_S = float(os.environ.get("PULSE_CACHE_S", "10"))
+_pulse_cache: dict[int, tuple[float, dict]] = {}
 
 
 @app.get("/api/agent/questions")

@@ -1,6 +1,6 @@
 import asyncio, base64, os, sys, threading
 os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x")
-sys.path.insert(0, "/home/claude/opp2/backend")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 from datetime import datetime, timedelta, timezone
 import inbox_scan as server
 server.time_module.sleep = lambda s: None

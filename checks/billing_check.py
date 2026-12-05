@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 tmp = tempfile.mkdtemp()
 os.environ.update(PAYMENTS_ENABLED="1", TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x", JWT_SECRET="j" * 32, TOKEN_ENC_KEY="Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyMTI=", DATA_DIR=tmp,
                   STRIPE_SECRET_KEY="sk_test_x", STRIPE_WEBHOOK_SECRET="whsec_test", STRIPE_PRICE_PRO="price_pro", STRIPE_PRICE_MAX="price_max")
-sys.path.insert(0, "/home/claude/opp2/backend")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 import db, billing, stripe
 from fastapi import HTTPException
 db.init()

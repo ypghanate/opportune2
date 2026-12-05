@@ -1,3 +1,4 @@
+import os; os.environ.setdefault("PULSE_CACHE_S", "0")
 """The HTTP layer: approve -> applications -> stage change with a screenshot upload, using the fake calendar and Claude."""
 import asyncio, os, sys, json, tempfile, base64, types
 from datetime import datetime, timedelta, timezone
@@ -7,7 +8,7 @@ if os.environ.get("DATABASE_URL"):  # run against a throwaway Postgres: empty it
     import psycopg
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as _raw:
         _raw.execute("DROP SCHEMA public CASCADE"); _raw.execute("CREATE SCHEMA public")
-sys.path.insert(0, "/home/claude/opp2/backend")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 import db, server, runner
 from fastapi.testclient import TestClient
 import main
