@@ -675,6 +675,78 @@ async def _site_pages(companies: list[Candidate], queries: list[str], seconds: f
     return pages
 
 
+TRACKR_LISTS = [u.strip() for u in os.environ.get("TRACKR_LISTS", "https://app.the-trackr.com/uk-finance/spring-weeks").split(",") if u.strip()]  # list pages read for which programmes exist; "" turns it off
+TRACKR_MAX = int(os.environ.get("TRACKR_MAX", "40"))  # programme pages followed per search
+
+
+def _trackr_links(markup: str, base: str, kind: str = "programme") -> list[str]:
+    """Links on a Trackr page: kind "programme" = programme pages (/programme/...), "company" = company pages (/company/..., /companies/..., /employer/...)."""
+    pat = r"/programmes?/" if kind == "programme" else r"/(?:company|companies|employers?|firms?)/"
+    out = []
+    for m in re.finditer(r"""href=["']([^"'#?\s]+)""", markup or ""):
+        href = m.group(1)
+        if not re.search(pat, href if href.startswith("/") else "/" + href.split("//", 1)[-1].split("/", 1)[-1]):
+            continue
+        u = str(httpx.URL(base).join(href))
+        if httpx.URL(u).host == httpx.URL(base).host and u not in out:
+            out.append(u)
+    return out
+
+
+async def _trackr_pages(seconds: float) -> list[dict]:
+    """Trackr lists programmes with a page each. It is read only to learn which programmes exist; each page is then followed (by _check_open)
+    to the employer's own application page, and Trackr itself is never returned as the link. Few pages, cached for six hours."""
+    hit = _cached("trackr", "pages", 360)
+    if hit is not None:
+        return hit
+    if not TRACKR_LISTS:
+        return []
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; Springly/1.0)"}
+    links: list[str] = []
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
+        for lst in TRACKR_LISTS:
+            try:
+                r = await client.get(lst)
+            except Exception as e:
+                print(f"[trackr] could not read {lst}: {e}", file=sys.stderr)
+                continue
+            found = _trackr_links(r.text, str(r.url)) if r.status_code < 400 else []
+            comps = _trackr_links(r.text, str(r.url), "company") if r.status_code < 400 else []
+            print(f"[trackr] {lst}: status {r.status_code}, {len(r.text)} chars, {len(found)} programme links, {len(comps)} company links in the page", file=sys.stderr)
+            if not found and not comps:
+                hrefs = re.findall(r"""href=["']([^"'#\s]+)""", r.text or "")
+                print(f"[trackr] no usable links; {len(hrefs)} links in all, e.g. {hrefs[:8]}; script-built page: {'__NEXT_DATA__' in (r.text or '') or '<div id=\"root\"' in (r.text or '')}", file=sys.stderr)
+            links += [u for u in found if u not in links]
+            if len(links) < TRACKR_MAX and comps:  # company pages list the programmes: follow them one step
+                async def hop(cu):
+                    try:
+                        cr = await client.get(cu)
+                    except Exception:
+                        return []
+                    return _trackr_links(cr.text, str(cr.url)) if cr.status_code < 400 else []
+                for sub in await _within([hop(cu) for cu in comps[:TRACKR_MAX]], seconds * 0.4) or []:
+                    links += [u for u in (sub or []) if u not in links]
+        links = links[:TRACKR_MAX]
+        sem = asyncio.Semaphore(6)
+
+        async def one(u):
+            async with sem:
+                try:
+                    resp = await client.get(u)
+                except Exception:
+                    return None
+                if resp.status_code >= 400:
+                    return None
+                title = re.search(r"<title[^>]*>(.*?)</title>", resp.text[:20000], re.I | re.S)
+                return {"url": u, "title": " ".join((title.group(1) if title else "").split())[:160], "content": _page_text(resp.text)[:1500]}
+
+        pages = [p for p in await _within([one(u) for u in links], seconds) if p and (p["content"] or p["title"])]
+    print(f"[trackr] {len(pages)} of {len(links)} programme pages read", file=sys.stderr)
+    if pages:
+        _remember("trackr", "pages", pages, 360)
+    return pages
+
+
 async def _resolve_many(companies: list[Candidate], context: str, year: int, stage_word: str, type_words: str, seconds: float) -> list[tuple[dict, Candidate]]:
     """Companies found only on list pages: one search each for their own page, then ONE pass over everything found."""
     queries = [f"{c.company} {stage_word} {type_words} {year} apply".replace("  ", " ") for c in companies]
@@ -892,6 +964,15 @@ def _apply_link(markup: str, base: str, title: str, company: str) -> str | None:
     skip = {w for w in re.findall(r"[a-z0-9]+", company.lower())} | _TITLE_NOISE
     words = {w for w in re.findall(r"[a-z0-9]+", title.lower()) if w not in skip and len(w) > 2}
     base_url = httpx.URL(base)
+    if _is_trackr(base):  # a Trackr programme page is about ONE programme: its "Apply now" button leads to the employer's application
+        for href, text in parser.found:
+            if href and re.match(r"\s*apply\b", text, re.I) and not _NOT_A_LINK.search(href):
+                try:
+                    target = str(base_url.join(href))
+                except Exception:
+                    continue
+                if target.startswith("http") and not _is_trackr(target):
+                    return target
     scored: dict[str, tuple[int, bool]] = {}
     for href, text in parser.found:
         if not href or href.startswith("#") or _NOT_A_LINK.search(href):
@@ -987,7 +1068,7 @@ def _specific_url(url: str, allow_landing: bool = False) -> bool:
         return False
     if query and _SEARCH_QUERY.search(query) and not re.search(r"(jobid|job_id|reqid|requisition|gh_jid|id)=", query, re.I):
         return False
-    return len(parts) >= 2 or bool(_ATS_HOSTS.search(str(u.host) + u.path)) and bool(parts)
+    return len(parts) >= 2 or bool(parts) and (bool(_ATS_HOSTS.search(str(u.host) + u.path)) or bool(re.search(r"(^|&)(jobs?|jobid|job_id|id|req\w*|position|posting)=\w+", query, re.I)))  # one page, but carrying a job id
 
 
 DROP_UNVERIFIED = os.environ.get("DROP_UNVERIFIED", "1") != "0"  # a page the site would not let us read, with no verified application link, is not shown
@@ -1448,13 +1529,18 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     print(f"[search] {len(stubs)} employers to look up directly: {', '.join(employers)}", file=sys.stderr)
     employer_job = asyncio.ensure_future(_resolve_many(stubs, context, now.year + 1, stage_word, " or ".join(types), min(34, max(left(30), 8)))) if stubs else None
 
+    trackr_job = asyncio.ensure_future(_trackr_pages(min(12, max(left(40), 5)))) if TRACKR_LISTS and not SITES_ONLY else None
     more = await _search_many(queries, per_query=10, seconds=min(14, max(left(40), 6))) if queries else []
     try:
         first = await asyncio.wait_for(asyncio.shield(basic_job), 3) if basic_job else []
     except Exception:
         first = []
+    try:
+        tracked = await asyncio.wait_for(asyncio.shield(trackr_job), 6) if trackr_job else []
+    except Exception:
+        tracked = []
     seen_urls, results = set(), []
-    for r in list(first) + list(more):
+    for r in list(tracked) + list(first) + list(more):  # Trackr pages first: they name the programmes and their dates
         if r.get("url") not in seen_urls:
             seen_urls.add(r.get("url"))
             results.append(r)

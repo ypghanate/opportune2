@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import server
 _real_official = server._official_site
 server._official_site = lambda c, u: True  # the older checks use made-up URLs; the official-site rule has its own checks below
+server.TRACKR_LISTS = []  # no real internet in these checks
 server.ALWAYS_EMPLOYERS = []; server.SEED_SAMPLE = 0  # these checks plan their own employers
 server.SITES_ONLY = False  # the older checks below are about searching the whole web
 fut = lambda d: (datetime.now(timezone.utc) + timedelta(days=d)).isoformat()
@@ -175,6 +176,10 @@ def _apply_link_checks():
     assert server._specific_url("https://www.hsbc.com/careers/students-and-graduates/insight-programmes", allow_landing=True)
     assert not server._specific_url("https://www.hsbc.com/careers/students-and-graduates/insight-programmes")
     assert not server._specific_url("https://recruitment.macquarie.com/en_US/careers/Error", allow_landing=True)
+    html = '<a href="/programme/4vf3kxd8tk/2027-spring-insight-finance-risk-business-services-glasgow">MS</a><a href="https://app.the-trackr.com/programme/abc123/x">x</a><a href="/about">about</a><a href="/programme/4vf3kxd8tk/2027-spring-insight-finance-risk-business-services-glasgow">again</a>'
+    got = server._trackr_links(html, "https://app.the-trackr.com/uk-finance/spring-weeks")
+    assert got == ["https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight-finance-risk-business-services-glasgow", "https://app.the-trackr.com/programme/abc123/x"], got
+    print("trackr link reading ok")
     print("official-site checks ok")
     print("apply-link checks ok")
 
@@ -240,3 +245,14 @@ _dropped = asyncio.run(server.search_opportunities(cv_file_path="x", interests="
 assert not [o for o in _dropped if o.get("company")], "school-leaver programmes are not shown to a student who asked for spring weeks"
 assert not any("DEGREE APPRENTICESHIPS were requested" in p for p in _da_prompts)
 print("DEGREE APPRENTICESHIP CHECKS PASSED")
+
+# ---- Trackr programme page: the "Apply now" button is the employer's application
+_page = '<a href="/uk-finance/spring-weeks">Spring Weeks</a><a href="https://apply.deshaw.com/ProgramApplicationPage.html?entity=DESCO&jobs=6428">Apply now</a><a href="/uk-finance">View on the UK Finance tracker</a>'
+assert server._apply_link(_page, "https://app.the-trackr.com/programme/bs46tqc01y/insight-programme-2027", "Insight Programme 2027", "D.E. Shaw") == "https://apply.deshaw.com/ProgramApplicationPage.html?entity=DESCO&jobs=6428"
+_h = '<a href="/programme/bs46tqc01y/insight-programme-2027">a</a><a href="/company/d-e-shaw">b</a>'
+assert server._trackr_links(_h, "https://app.the-trackr.com/uk-finance/spring-weeks") == ["https://app.the-trackr.com/programme/bs46tqc01y/insight-programme-2027"]
+assert server._trackr_links(_h, "https://app.the-trackr.com/uk-finance/spring-weeks", "company") == ["https://app.the-trackr.com/company/d-e-shaw"]
+print("trackr apply-now ok")
+assert server._specific_url("https://apply.deshaw.com/ProgramApplicationPage.html?entity=DESCO&jobs=6428")
+assert not server._specific_url("https://careers.example.com/jobs.html?q=analyst")
+print("job-id link ok")
