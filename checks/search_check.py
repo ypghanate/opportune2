@@ -256,3 +256,7 @@ print("trackr apply-now ok")
 assert server._specific_url("https://apply.deshaw.com/ProgramApplicationPage.html?entity=DESCO&jobs=6428")
 assert not server._specific_url("https://careers.example.com/jobs.html?q=analyst")
 print("job-id link ok")
+import asyncio as _a
+_r = _a.run(server._follow_trackr_apply('<a href="https://apply.deshaw.com/x?jobs=1">Apply now</a>', "https://app.the-trackr.com/programme/a/b"))
+assert _r == "https://apply.deshaw.com/x?jobs=1", _r
+print("follow apply ok")

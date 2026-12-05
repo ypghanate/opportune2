@@ -1007,6 +1007,37 @@ def _apply_link(markup: str, base: str, title: str, company: str) -> str | None:
     return best
 
 
+async def _follow_trackr_apply(markup: str, base: str) -> str | None:
+    """The "Apply now" button of a Trackr programme page, when it goes through Trackr's own redirect: follow it and return where Trackr sends the student."""
+    parser = _Anchors()
+    try:
+        parser.feed(markup[:600_000])
+    except Exception:
+        return None
+    base_url = httpx.URL(base)
+    for href, text in parser.found:
+        if not href or not re.match(r"\s*apply\b", text, re.I) or _NOT_A_LINK.search(href):
+            continue
+        try:
+            target = str(base_url.join(href))
+        except Exception:
+            continue
+        if not target.startswith("http"):
+            continue
+        if not _is_trackr(target):
+            return target
+        try:
+            async with httpx.AsyncClient(timeout=6.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0 (compatible; Springly/1.0)"}) as client:
+                r = await client.get(target)
+            final = str(r.url)
+            if not _is_trackr(final) and final.startswith("http") and not _error_page(final, ""):
+                return final
+            print(f"[trackr] apply button {target} ended at {final} (status {r.status_code})", file=sys.stderr)
+        except Exception as ex:
+            print(f"[trackr] could not follow apply button {target}: {ex}", file=sys.stderr)
+    return None
+
+
 def _has_specific_link(e: dict) -> bool:
     """Its own application or programme page, not a careers hub: the hub is the last resort."""
     return bool(e.get("apply_url")) or not _looks_generic(e.get("url") or "")
@@ -1288,6 +1319,8 @@ async def _check_open(pool: list[dict], now: datetime, seconds: float, on_item=N
             e["alive"] = alive
             link_check = None
             candidate = _apply_link(markup, e["url"], e.get("title", ""), e.get("company", "")) if alive and markup else None
+            if not candidate and alive and markup and _is_trackr(e["url"]):
+                candidate = await _follow_trackr_apply(markup, e["url"])
             if not candidate and alive and markup:  # a hub page: follow its link to this programme's own page, and look for the Apply button there
                 sub = _programme_page(markup, e["url"], e.get("title", ""), e.get("company", ""))
                 if sub:
