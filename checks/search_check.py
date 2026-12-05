@@ -1,6 +1,6 @@
 import asyncio, os, re, sys
 os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x")
-sys.path.insert(0, "/home/claude/opp2/backend")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 from datetime import datetime, timedelta, timezone
 import server
 server.SITES_ONLY = False  # the older checks below are about searching the whole web
@@ -11,6 +11,10 @@ async def ok(u): return True
 server.verify_url = ok
 async def fp(u): return True, ""
 server._fetch_page = fp
+async def fpf(u): return True, "", ""  # these checks never touch the real internet: a real company site could answer differently
+server._fetch_page_full = fpf
+async def alive(u, *a, **k): return True
+server._link_alive = alive
 calls = []
 async def tav(q, max_results=10, domains=None):
     calls.append(q)
