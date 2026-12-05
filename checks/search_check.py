@@ -3,6 +3,7 @@ os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 from datetime import datetime, timedelta, timezone
 import server
+server.ALWAYS_EMPLOYERS = []  # these checks plan their own employers
 server.SITES_ONLY = False  # the older checks below are about searching the whole web
 fut = lambda d: (datetime.now(timezone.utc) + timedelta(days=d)).isoformat()
 async def cv(p): return {"text": "cv"}
@@ -146,6 +147,7 @@ def _apply_link_checks():
     assert server._error_page("https://x.com/a/b", "<title>Page not found | Acme</title>")
     assert server._error_page("https://x.com/a/b", "<title>This job is no longer available</title>")
     assert not server._error_page("https://x.com/a/b", "<title>Spring Insight 2027 | Acme Careers</title>")
+    assert not server._specific_url("https://join.smartrecruiters.com/SocieteGenerale4/a859fcd0-graduates-trainee-talent-community-careers-site"), "a talent community is a sign-up list"
     print("apply-link checks ok")
 
 
