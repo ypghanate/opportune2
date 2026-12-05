@@ -700,6 +700,7 @@ def _trackr_closed(text: str) -> bool:
 
 _TRACKR_DEFAULT = ",".join(f"https://app.the-trackr.com/uk-{sector}/{kind}" for sector in ("finance", "tech") for kind in ("spring-weeks", "summer-internships"))
 TRACKR_LISTS = [u.strip() for u in os.environ.get("TRACKR_LISTS", _TRACKR_DEFAULT).split(",") if u.strip()]  # the Trackr list pages the search may read; [] turns Trackr off
+BUILD = "trackr-only-1"  # printed at the start of every search so the log shows which code is running
 TRACKR_ONLY = os.environ.get("TRACKR_ONLY", "1") != "0"  # search Trackr only; the old open-web search runs only when Trackr gives nothing
 TRACKR_MAX = int(os.environ.get("TRACKR_MAX", "45"))  # programme pages read per list
 
@@ -1678,6 +1679,7 @@ CV excerpt: {cv_object['text'][:1200]}"""
     context = f"Today is {now:%Y-%m-%d}. The student graduates in {grad or 'unknown'} and is based in {location}."
 
     # Fast path: Trackr only. Falls through to the open-web search below only when Trackr gives nothing at all.
+    print(f"[search] build {BUILD}: Trackr only={TRACKR_ONLY}, {len(TRACKR_LISTS)} Trackr lists configured, sites-only={SITES_ONLY}, degree apprenticeships asked={wants_da}, types={types}", file=sys.stderr)
     if TRACKR_ONLY and TRACKR_LISTS and not SITES_ONLY and not wants_da:
         try:
             known_now = set(KNOWN.get() if KNOWN.get() is not None else json.loads(os.environ.get("KNOWN_OPPS", "[]")))
