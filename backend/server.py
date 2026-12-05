@@ -459,9 +459,9 @@ class Scores(BaseModel):
 SEARCH_BUDGET = float(os.environ.get("SEARCH_BUDGET", "70"))  # seconds for the whole search; each stage adapts to what is left
 SEARCH_CONCURRENCY = 8  # Tavily searches at once
 EXTRACT_BATCH = int(os.environ.get("EXTRACT_BATCH", "5"))  # search results read per model call. Smaller = each call answers sooner (list pages can give 30+ entries, which takes a long time to write out); the calls run side by side
-MAX_SHOWN = 8  # most opportunities returned, best first
+MAX_SHOWN = int(os.environ.get("MAX_SHOWN", "12"))  # most opportunities returned, best first
 LOOSE_MIN_SCORE = 4  # the weakest adjacent match that may fill a thin list
-MIN_WANTED = 4  # below this many results, looser matches are added so the list is not nearly empty
+MIN_WANTED = int(os.environ.get("MIN_WANTED", "6"))  # below this many results, looser matches are added so the list is not nearly empty
 MAX_WATCH = 3  # programmes that are not open yet and are watched, on top of the open ones
 MAX_RESOLVE = 20  # companies found on list pages that we look up on their own
 
@@ -849,6 +849,8 @@ def _apply_link(markup: str, base: str, title: str, company: str) -> str | None:
         if not absolute.startswith("http") or absolute.rstrip("/") == base.rstrip("/"):
             continue
         host_path = httpx.URL(absolute)
+        if _is_trackr(absolute):
+            continue  # Trackr is only a signpost: the application itself is on the employer's own system
         applyish = bool(_APPLY_TEXT.search(text)) or bool(_APPLY_PATH.search(absolute)) or bool(_ATS_HOSTS.search(str(host_path.host) + str(host_path.path)))
         if not applyish:
             continue
@@ -877,7 +879,17 @@ def _has_specific_link(e: dict) -> bool:
 
 APPLY_LINK_STRICT = os.environ.get("APPLY_LINK_STRICT", "1") != "0"
 _SEARCH_QUERY = re.compile(r"(^|&)(q|query|keyword|keywords|search|searchterm|text|term|location|what|where)=", re.I)
+_LISTING_VOCAB = {"our", "early", "career", "careers", "insight", "insights", "student", "students", "graduate", "graduates", "undergraduate", "programme", "programmes",
+                  "program", "programs", "opportunities", "opportunity", "internship", "internships", "pre", "scheme", "schemes", "apprenticeship", "apprenticeships",
+                  "talent", "campus", "uk", "emea", "europe", "and", "the", "for", "html", "htm", "aspx", "php"}
 _LISTING_WORDS = {"search", "search-results", "results", "listings", "listing", "vacancies", "all-jobs", "job-search", "find-a-job", "browse"}
+
+
+def _is_trackr(url: str) -> bool:
+    try:
+        return str(httpx.URL(url).host).endswith("the-trackr.com")
+    except Exception:
+        return False
 
 
 def _specific_url(url: str) -> bool:
@@ -888,12 +900,14 @@ def _specific_url(url: str) -> bool:
         u = httpx.URL(url)
     except Exception:
         return False
-    if _JOB_BOARDS.search(str(u.host)) or _looks_generic(url):
+    if _JOB_BOARDS.search(str(u.host)) or _is_trackr(url) or _looks_generic(url):
         return False
     parts = [p.lower() for p in u.path.split("/") if p]
     query = u.query.decode() if isinstance(u.query, bytes) else str(u.query or "")
     if parts and re.search(r"(^|-)(faq|faqs|help|about|contact|blog|news|events|insights?-?faq|how-to-apply|application-process|hiring-process|process)(-|$)", parts[-1]) and not _ATS_HOSTS.search(str(u.host)):
         return False  # an explainer page about applying, not the application
+    if parts and all(t in _LISTING_VOCAB for t in re.split(r"[-_.]+", parts[-1]) if t):
+        return False  # "our-programmes.html", "insight-programs": a list of programmes, not one of them
     if parts and parts[-1] in _LISTING_WORDS or any(p in ("search", "search-results", "job-search") for p in parts):
         return False
     if query and _SEARCH_QUERY.search(query) and not re.search(r"(jobid|job_id|reqid|requisition|gh_jid|id)=", query, re.I):
@@ -975,7 +989,10 @@ async def _search_apply_page(company: str, title: str, current: str) -> str | No
                 best, best_points = url, points
         if best_points >= 4:
             break  # found a good one: the second search is only for when the first found nothing
-    return best if best_points >= 4 else None
+    if best and best_points >= 4 and _is_trackr(best):
+        alive, _t, markup = await _fetch_page_full(best)  # a Trackr page: follow the apply link on it to the employer's own system
+        best = _apply_link(markup, best, title, company) if alive and markup else None
+    return best if best and best_points >= 4 else None
 
 
 async def _link_alive(url: str) -> bool:
@@ -1059,7 +1076,7 @@ async def _check_open(pool: list[dict], now: datetime, seconds: float, on_item=N
                             candidate = (_apply_link(sub_markup, sub, e.get("title", ""), e.get("company", "")) if sub_markup else None) or sub
                     except Exception:
                         candidate = None
-            if not candidate and alive and (not markup or _looks_generic(e["url"])):
+            if not candidate and alive and (not markup or not _specific_url(e["url"])):
                 try:  # no readable Apply button on a hub page: look for the programme's own page
                     candidate = await asyncio.wait_for(_search_apply_page(e.get("company", ""), e.get("title", ""), e["url"]), 9)
                 except Exception:
@@ -1148,7 +1165,7 @@ async def search_opportunities(
 
     now = datetime.now(timezone.utc)
     left = lambda reserve=0: SEARCH_BUDGET - (time_module.monotonic() - began) - reserve  # seconds remaining
-    max_results = MAX_SHOWN  # always the best 8, whatever the agent passes in
+    max_results = MAX_SHOWN  # always the best MAX_SHOWN, whatever the agent passes in
     types = [t for t in (types or []) if t] or ["spring week", "internship"]
     grad = str(eligibility_info.get("graduation_year") or "")
     location = eligibility_info.get("location") or "United Kingdom"

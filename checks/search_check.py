@@ -128,12 +128,15 @@ def _apply_link_checks():
     assert server._has_specific_link({"url": "https://acme.com/early-careers/quant-spring-week"}) and not server._has_specific_link({"url": "https://acme.com/careers"})
     assert server._has_specific_link({"url": "https://acme.com/careers", "apply_url": "https://jobs.acme.com/apply/1"})
     for bad in ("https://acme.com", "https://acme.com/careers", "https://acme.com/careers/search?q=spring", "https://acme.com/jobs/search",
-                "https://www.indeed.com/viewjob?jk=1", "https://uk.linkedin.com/jobs/view/123", "https://acme.com/students/vacancies", "https://acme.com/early-careers/", "https://www.morganstanley.com/people-opportunities/emea-early-insight-faq", ""):
+                "https://www.indeed.com/viewjob?jk=1", "https://uk.linkedin.com/jobs/view/123", "https://acme.com/students/vacancies", "https://acme.com/early-careers/", "https://www.nomura.com/careers/early-careers/insight-programs", "https://www.macquarie.com/uk/en/careers/graduates-and-interns/our-programmes.html", "https://jobs.citi.com/early-career-programs-pre-internships", "https://www.morganstanley.com/people-opportunities/emea-early-insight-faq", ""):
         assert not server._specific_url(bad), bad
     for good in ("https://acme.com/early-careers/quant-spring-week", "https://boards.greenhouse.io/acme/jobs/123", "https://jobs.lever.co/acme/abc-123", "https://morganstanley.tal.net/vx/candidate/so/pm/1/pl/2/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB",
-                 "https://jobs.smartrecruiters.com/ni/Wiser/7c0d0fd6-spring-insight-2027-evercore", "https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight",
+                 "https://jobs.smartrecruiters.com/ni/Wiser/7c0d0fd6-spring-insight-2027-evercore",
                  "https://acme.wd3.myworkdayjobs.com/en-US/External/job/London/Spring-Week_R1"):
         assert server._specific_url(good), good
+    assert not server._specific_url("https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight"), "Trackr is a signpost, never the final link"
+    trackr = '<a href="https://app.the-trackr.com/programme/x/other">Other</a><a href="https://morganstanley.tal.net/vx/candidate/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB">Apply now</a>'
+    assert server._apply_link(trackr, "https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight", "Technology Spring Insight Glasgow", "Morgan Stanley") == "https://morganstanley.tal.net/vx/candidate/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB"
     assert server._link_ok({"url": "https://acme.com/careers", "apply_url": "https://boards.greenhouse.io/acme/jobs/1"})
     assert not server._link_ok({"url": "https://acme.com/careers"})
     print("apply-link checks ok")
