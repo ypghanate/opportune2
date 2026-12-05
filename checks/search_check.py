@@ -265,6 +265,7 @@ print("trackr closed ok")
 
 # ---- Trackr-only search: lists chosen by sector and kind, lenient query match, eligibility, apply address returned
 assert server._trackr_lists_for("quant", "", ["spring week"]) == [], "no lists configured, nothing chosen"
+server.TRACKR_ONLY = True
 server.TRACKR_LISTS = [f"https://app.the-trackr.com/uk-{s}/{k}" for s in ("finance", "tech") for k in ("spring-weeks", "summer-internships")]
 assert server._trackr_lists_for("software engineering", "", ["spring week"]) == ["https://app.the-trackr.com/uk-tech/spring-weeks"]
 assert server._trackr_lists_for("investment banking", "", ["internship"]) == ["https://app.the-trackr.com/uk-finance/summer-internships"]
@@ -293,3 +294,10 @@ _cos = [e["company"] for e in _t]
 assert _cos == ["Lazard", "Bakery"], _cos  # Citi is penultimate-year only, Nomura has no apply link; with fewer than 5 matches the rest are kept (lenient) but listed after the matches
 assert _t[0]["url"] == "https://lazard.tal.net/vx/jobs/1" and _t[0]["page_url"] is None and "trackr" not in _t[0]["url"], _t[0]
 print("trackr-only search ok")
+assert server._JOB_BOARDS.search("www.the-inroad.com") and server._JOB_BOARDS.search("simplytk.com") and not server._JOB_BOARDS.search("apply.deshaw.com")
+print("aggregators ok")
+_w = "https://gresearch.wd103.myworkdayjobs.com/en-US/G-Research/job/Quant-Research-Internship_R3691?utm_source=Trackr&utm_medium=tracker&utm_campaign=UK_Finance_2027&source=Trackr"
+assert server._clean_tracking(_w) == "https://gresearch.wd103.myworkdayjobs.com/en-US/G-Research/job/Quant-Research-Internship_R3691", server._clean_tracking(_w)
+assert server._clean_tracking("https://x.com/job?id=5&utm_source=Trackr") == "https://x.com/job?id=5" and server._clean_tracking("https://x.com/job?id=5") == "https://x.com/job?id=5"
+assert server._specific_url(server._clean_tracking(_w)) and server._official_site("G-Research", server._clean_tracking(_w))
+print("tracking tags stripped ok")

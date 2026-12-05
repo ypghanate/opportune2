@@ -700,8 +700,8 @@ def _trackr_closed(text: str) -> bool:
 
 _TRACKR_DEFAULT = ",".join(f"https://app.the-trackr.com/uk-{sector}/{kind}" for sector in ("finance", "tech") for kind in ("spring-weeks", "summer-internships"))
 TRACKR_LISTS = [u.strip() for u in os.environ.get("TRACKR_LISTS", _TRACKR_DEFAULT).split(",") if u.strip()]  # the Trackr list pages the search may read; [] turns Trackr off
-BUILD = "trackr-only-1"  # printed at the start of every search so the log shows which code is running
-TRACKR_ONLY = os.environ.get("TRACKR_ONLY", "1") != "0"  # search Trackr only; the old open-web search runs only when Trackr gives nothing
+BUILD = "web-search-2"  # printed at the start of every search so the log shows which code is running
+TRACKR_ONLY = os.environ.get("TRACKR_ONLY", "0") == "1"  # OFF by default: Trackr's list is behind a bot-protected feed, so the open-web search is the search. Set TRACKR_ONLY=1 only with Trackr's permission
 TRACKR_SHOW = int(os.environ.get("TRACKR_SHOW", "40"))  # most programmes returned from Trackr (the old web search keeps MAX_SHOWN)
 TRACKR_MAX = int(os.environ.get("TRACKR_MAX", "45"))  # programme pages read per list
 
