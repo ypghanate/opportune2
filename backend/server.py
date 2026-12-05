@@ -702,7 +702,18 @@ _TRACKR_DEFAULT = ",".join(f"https://app.the-trackr.com/uk-{sector}/{kind}" for 
 TRACKR_LISTS = [u.strip() for u in os.environ.get("TRACKR_LISTS", _TRACKR_DEFAULT).split(",") if u.strip()]  # the Trackr list pages the search may read; [] turns Trackr off
 BUILD = "trackr-only-1"  # printed at the start of every search so the log shows which code is running
 TRACKR_ONLY = os.environ.get("TRACKR_ONLY", "1") != "0"  # search Trackr only; the old open-web search runs only when Trackr gives nothing
+TRACKR_SHOW = int(os.environ.get("TRACKR_SHOW", "40"))  # most programmes returned from Trackr (the old web search keeps MAX_SHOWN)
 TRACKR_MAX = int(os.environ.get("TRACKR_MAX", "45"))  # programme pages read per list
+
+
+def _clean_tracking(url: str) -> str:
+    """Trackr adds its own tags (utm_source=Trackr ...) to the employer's address; the clean address is what the student should get."""
+    try:
+        u = httpx.URL(url)
+        keep = [(k, v) for k, v in u.params.multi_items() if not k.lower().startswith("utm_") and not (k.lower() == "source" and v.lower() == "trackr")]
+        return str(u.copy_with(params=keep)) if len(keep) != len(u.params.multi_items()) else url
+    except Exception:
+        return url
 
 
 def _plain_text(markup: str, limit: int = 3000) -> str:
@@ -886,7 +897,7 @@ async def _trackr_search(*, query: str, interests: str, types: list[str], eligib
         return sum(1 for t in terms if t in hay)
     matched = [p for p in pages if hit(p) > 0] if terms else pages
     chosen = matched if len(matched) >= 5 else pages
-    chosen = sorted(chosen, key=lambda p: -hit(p))[:60]
+    chosen = sorted(chosen, key=lambda p: -hit(p))[:80]
     say("Checking each programme against your request and eligibility", 2)
     slim = [{"url": p["url"], "title": p.get("title", ""), "content": p.get("content", "")} for p in chosen]
     found = await _extract(slim, context, seconds=16)
@@ -901,7 +912,7 @@ async def _trackr_search(*, query: str, interests: str, types: list[str], eligib
         p = by_url.get(r["url"])
         if not p:
             continue
-        key = (_norm(c.company), p["kind"])
+        key = (_norm(c.company), _norm(c.title), p["kind"])  # a company can run several different programmes (divisions, cities): keep each
         if key in seen:
             continue
         if not p.get("apply_url"):
@@ -1377,7 +1388,7 @@ _JOB_BOARDS = re.compile(r"(brightnetwork|gradcracker|ratemyplacement|indeed|lin
                         r"thestudentroom|savemoneycutcarbon|wallstreetoasis|efinancialcareers|ukstudentlife|fyntraq|jorb\.ai|icasfoundation|jooble|adzuna|ziprecruiter|"
                         r"talent\.com|simplyhired|jobrapido|careerbuilder|joblift|notgoingtouni|successatschool|studentjob|ucas\.com|jobs\.ac|escapethecity|"
                         r"graduatesfirst|graduate-jobs|jobsora|neuvoo|trovit|careerjet|jobted|whatjobs|bebee|jobbio|the-trackr|studentcircus|insidecareers|"
-                        r"allaboutcareers|rateyourplacement|stepstone|glassdoor|payscale|trustpilot|quora|tiktok|instagram|twitter|x\.com)", re.I)
+                        r"allaboutcareers|the-inroad|inroad\.|simplytk|jointheintake|cluein|debut\.careers|gorizzume|higherin|offertutoring|ourgen|rateyourplacement|stepstone|glassdoor|payscale|trustpilot|quora|tiktok|instagram|twitter|x\.com)", re.I)
 
 
 async def _search_apply_page(company: str, title: str, current: str) -> str | None:
@@ -1679,6 +1690,7 @@ CV excerpt: {cv_object['text'][:1200]}"""
     context = f"Today is {now:%Y-%m-%d}. The student graduates in {grad or 'unknown'} and is based in {location}."
 
     # Fast path: Trackr only. Falls through to the open-web search below only when Trackr gives nothing at all.
+    lap(f"build {BUILD}: Trackr only={TRACKR_ONLY}, {len(TRACKR_LISTS)} Trackr lists, sites-only={SITES_ONLY}", keep=False)
     print(f"[search] build {BUILD}: Trackr only={TRACKR_ONLY}, {len(TRACKR_LISTS)} Trackr lists configured, sites-only={SITES_ONLY}, degree apprenticeships asked={wants_da}, types={types}", file=sys.stderr)
     if TRACKR_ONLY and TRACKR_LISTS and not SITES_ONLY and not wants_da:
         try:
@@ -1690,11 +1702,12 @@ CV excerpt: {cv_object['text'][:1200]}"""
                                               context=context, now=now, known=known_now, say=say, lap=lap, note=note)
         except Exception as e:
             print(f"[search] Trackr search failed, using the web search instead: {e}", file=sys.stderr)
+            lap(f"Trackr search failed ({type(e).__name__}: {str(e)[:120]}), using the web search instead")
             got, extra = [], {}
         watch_items = (extra or {}).get("watch", [])
         if got or watch_items:
             fresh = [e for e in got if not e["known"]]
-            kept = (fresh + [e for e in got if e["known"]])[:MAX_SHOWN]
+            kept = (fresh + [e for e in got if e["known"]])[:TRACKR_SHOW]
             for e in kept:
                 bits = ["Applications are open now." if e["open_status"] == "open" else "Check the page to confirm applications are open."]
                 groups = [GROUP_WORDS[g] for g in e.get("restricted_to", []) if g in GROUP_WORDS]
@@ -1703,7 +1716,7 @@ CV excerpt: {cv_object['text'][:1200]}"""
                 if e["known"]:
                     bits.append("Already in My opportunities.")
                 e["note"] = " ".join(bits)
-            for e in watch_items[:MAX_WATCH]:
+            for e in watch_items[:TRACKR_SHOW // 3]:
                 opens = (e.get("opens_on") or "")[:10]
                 e.update(watch=True, deadline=None, deadline_assumed=False, note="Applications are not open yet. The agent will watch the page and book your application when it opens.")
                 kept.append(e)
@@ -1712,6 +1725,7 @@ CV excerpt: {cv_object['text'][:1200]}"""
             kept[0]["diag"] = f"Trackr: {len(got)} open, {len(watch_items)} soon; dropped {(extra or {}).get('dropped')}"
             return kept
         print("[search] Trackr gave nothing usable: using the open-web search", file=sys.stderr)
+        lap(f"Trackr gave nothing usable (lists tried: {_trackr_lists_for(query or '', interests or '', types)}), using the web search instead")
 
     # 1. Many different searches, so we see lots of programmes
     student_country = "United Kingdom"
