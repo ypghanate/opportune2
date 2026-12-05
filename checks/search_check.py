@@ -3,7 +3,9 @@ os.environ.update(TAVILY_API_KEY="x", ANTHROPIC_API_KEY="x")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
 from datetime import datetime, timedelta, timezone
 import server
-server.ALWAYS_EMPLOYERS = []  # these checks plan their own employers
+_real_official = server._official_site
+server._official_site = lambda c, u: True  # the older checks use made-up URLs; the official-site rule has its own checks below
+server.ALWAYS_EMPLOYERS = []; server.SEED_SAMPLE = 0  # these checks plan their own employers
 server.SITES_ONLY = False  # the older checks below are about searching the whole web
 fut = lambda d: (datetime.now(timezone.utc) + timedelta(days=d)).isoformat()
 async def cv(p): return {"text": "cv"}
@@ -12,7 +14,7 @@ async def ok(u): return True
 server.verify_url = ok
 async def fp(u): return True, ""
 server._fetch_page = fp
-async def fpf(u): return True, "", ""  # these checks never touch the real internet: a real company site could answer differently
+async def fpf(u): return True, "Spring week programme page", ""  # these checks never touch the real internet: a real company site could answer differently
 server._fetch_page_full = fpf
 async def alive(u, *a, **k): return True
 server._link_alive = alive
@@ -100,12 +102,13 @@ print("slow plan ok")
 server.ask = ask_thin
 
 # ---- even when the time budget is nearly gone, the minimum still holds (unchecked ones are added and marked)
-server.SEARCH_BUDGET = 5; server._CACHE.clear()
+server.SEARCH_BUDGET = 5; server._CACHE.clear(); server.ALLOW_UNCHECKED = True  # this tests the optional last-resort fill, which is off in production
 out = asyncio.run(server.search_opportunities(cv_file_path="x", interests="quant", eligibility_info={"graduation_year": 2028, "location": "London"}, query="quant", types=["spring week"]))
 names = [o["company"] for o in out if not o.get("watch")]
 print("no time left ->", names)
 assert len(names) >= 4, names
 assert len(set(n for n in names)) == len(names), "no company twice"
+server.ALLOW_UNCHECKED = False
 os.environ.pop("KNOWN_OPPS")
 print("MINIMUM CHECKS PASSED")
 
@@ -138,8 +141,8 @@ def _apply_link_checks():
     assert not server._specific_url("https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight"), "Trackr is a signpost, never the final link"
     trackr = '<a href="https://app.the-trackr.com/programme/x/other">Other</a><a href="https://morganstanley.tal.net/vx/candidate/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB">Apply now</a>'
     assert server._apply_link(trackr, "https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight", "Technology Spring Insight Glasgow", "Morgan Stanley") == "https://morganstanley.tal.net/vx/candidate/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB"
-    assert server._link_ok({"url": "https://acme.com/careers", "apply_url": "https://boards.greenhouse.io/acme/jobs/1"})
-    assert not server._link_ok({"url": "https://acme.com/careers"})
+    assert _real_official("Acme", "https://boards.greenhouse.io/acme/jobs/1")
+    assert not server._link_ok({"url": "https://acme.com/careers", "company": "Acme"})
     for bad in ("https://careers.db.com/students-graduates/your-application/", "https://recruitment.macquarie.com/en_US/careers/Error", "https://acme.com/careers/apply"):
         assert not server._specific_url(bad), bad
     assert server._error_page("https://recruitment.macquarie.com/en_US/careers/Error", "<html>")
@@ -148,6 +151,28 @@ def _apply_link_checks():
     assert server._error_page("https://x.com/a/b", "<title>This job is no longer available</title>")
     assert not server._error_page("https://x.com/a/b", "<title>Spring Insight 2027 | Acme Careers</title>")
     assert not server._specific_url("https://join.smartrecruiters.com/SocieteGenerale4/a859fcd0-graduates-trainee-talent-community-careers-site"), "a talent community is a sign-up list"
+    assert server._unverified({"open_status": "unknown", "page_read": False}) and not server._unverified({"open_status": "unknown", "page_read": True})
+    assert not server._unverified({"open_status": "unknown", "page_read": False, "apply_url": "https://boards.greenhouse.io/a/jobs/1"})
+    now = server.datetime(2026, 12, 5, tzinfo=server.timezone.utc)
+    assert server._closed_by_text("Closing date: 14 November 2026. Apply now", now, 2027)
+    assert server._closed_by_text("Sorry, this job is no longer available", now, 2027)
+    assert server._closed_by_text("Applications are now closed", now, 2027)
+    assert not server._closed_by_text("Applications are now closed for 2026. Applications for 2027 open in January", now, 2027)
+    assert not server._closed_by_text("Closing date: 14 January 2027", now, 2027)
+    assert not server._specific_url("https://www.pipersandler.com/careers/students/early-careers-london")
+    assert len(server.SEED_COMPANIES) > 300 and "Block" in server.SEED_COMPANIES and "Google" in server.SEED_COMPANIES and "Company" not in server.SEED_COMPANIES
+    assert not any("(" in n for n in server.SEED_COMPANIES)
+    off = _real_official
+    assert off("Morgan Stanley", "https://morganstanley.tal.net/vx/candidate/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB")
+    assert off("Evercore", "https://jobs.smartrecruiters.com/ni/Wiser/7c0d0fd6-spring-insight-2027-evercore")
+    assert off("Deutsche Bank", "https://careers.db.com/students-graduates/insight-programmes/uk-and-ireland/spring-into-banking")
+    assert off("Bank of America", "https://careers.bankofamerica.com/en-us/students/job-detail/15294/2027-spring-insight")
+    assert off("J.P. Morgan", "https://careers.jpmorgan.com/gb/en/students/programs/spring-insight")
+    assert not off("Morgan Stanley", "https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight")
+    assert not off("Goldman Sachs", "https://www.brightnetwork.co.uk/graduate-jobs/goldman-sachs/spring-week")
+    assert not off("Goldman Sachs", "https://list.com/spring/5")
+    assert not off("Acme", "https://www.fyntraq.io/internships/london/spring-weeks")
+    print("official-site checks ok")
     print("apply-link checks ok")
 
 
