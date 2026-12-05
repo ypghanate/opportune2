@@ -172,6 +172,9 @@ def _apply_link_checks():
     assert not off("Goldman Sachs", "https://www.brightnetwork.co.uk/graduate-jobs/goldman-sachs/spring-week")
     assert not off("Goldman Sachs", "https://list.com/spring/5")
     assert not off("Acme", "https://www.fyntraq.io/internships/london/spring-weeks")
+    assert server._specific_url("https://www.hsbc.com/careers/students-and-graduates/insight-programmes", allow_landing=True)
+    assert not server._specific_url("https://www.hsbc.com/careers/students-and-graduates/insight-programmes")
+    assert not server._specific_url("https://recruitment.macquarie.com/en_US/careers/Error", allow_landing=True)
     print("official-site checks ok")
     print("apply-link checks ok")
 

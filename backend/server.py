@@ -963,7 +963,7 @@ def _is_trackr(url: str) -> bool:
         return False
 
 
-def _specific_url(url: str) -> bool:
+def _specific_url(url: str, allow_landing: bool = False) -> bool:
     """One role's own page: not a home page, careers hub, search box, results list or job-board/aggregator page."""
     if not url or not url.startswith("http"):
         return False
@@ -981,8 +981,8 @@ def _specific_url(url: str) -> bool:
         return False  # a sign-up list, not a role
     if parts and parts[-1].rsplit(".", 1)[0] in _DEAD_END:
         return False  # "your-application", "apply", "error": a how-to-apply, a bare form or an error page, not this role
-    if parts and all(t in _LISTING_VOCAB for t in re.split(r"[-_.]+", parts[-1]) if t):
-        return False  # "our-programmes.html", "insight-programs": a list of programmes, not one of them
+    if not allow_landing and parts and all(t in _LISTING_VOCAB for t in re.split(r"[-_.]+", parts[-1]) if t):
+        return False  # "our-programmes.html", "insight-programs": a list of programmes, not one of them (the last-resort fill accepts these)
     if parts and parts[-1] in _LISTING_WORDS or any(p in ("search", "search-results", "job-search") for p in parts):
         return False
     if query and _SEARCH_QUERY.search(query) and not re.search(r"(jobid|job_id|reqid|requisition|gh_jid|id)=", query, re.I):
@@ -991,6 +991,7 @@ def _specific_url(url: str) -> bool:
 
 
 DROP_UNVERIFIED = os.environ.get("DROP_UNVERIFIED", "1") != "0"  # a page the site would not let us read, with no verified application link, is not shown
+RESCUE = os.environ.get("RESCUE_FILL", "1") != "0"  # when too few survive, add programmes from official company pages, clearly marked, rather than return nothing
 ALLOW_UNCHECKED = os.environ.get("ALLOW_UNCHECKED", "0") == "1"  # the old last resort: show programmes whose page was never opened
 
 
@@ -1501,7 +1502,12 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     except ValueError:
         known = set()
     entries, seen, dropped, wrong_types = [], set(), Counter(), Counter()
-    for r, c in direct + resolved + from_employers:
+    def _page_quality(rc):  # the same programme often turns up on several pages: keep the company's own specific page, not whichever came first
+        r, c = rc
+        u = r.get("url") or ""
+        return (not (_specific_url(u) and _official_site(c.company, u)), not _official_site(c.company, u))
+
+    for r, c in sorted(direct + resolved + from_employers, key=_page_quality):
         key = (_norm(c.company), c.type)  # one entry per company and kind of programme
         if key in seen:
             dropped["same company twice"] += 1
@@ -1580,6 +1586,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
             "known": already_have,
         })
     lap(f"{len(entries)} distinct open programmes" + (f"  (dropped: {dict(dropped)})" if dropped else ""))
+    all_entries = list(entries)  # everything of the wanted type, before the relevance filter: the last-resort fill draws on it
     if wrong_types:
         print(f"[search] wanted {types}; the other kinds found: {dict(wrong_types)}", file=sys.stderr)
     if dropped:
@@ -1596,7 +1603,10 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     scores = await _rank(entries, profile_text, seconds=min(18, max(left(18), 8)))
     for n, e in enumerate(entries):
         s = scores.get(n)
-        e["score"], e["why"] = (s.score, s.reason) if s else (3, "")
+        e["score"], e["why"] = (s.score, s.reason) if s else (PARTIAL_MIN_SCORE, "")  # unscored (the scorer ran out of time or failed): neutral, never a reason to drop it
+    if len(scores) < len(entries):
+        print(f"[search] the relevance scorer answered for {len(scores)} of {len(entries)} programmes; the rest are kept as neutral", file=sys.stderr)
+        trail.append(f"relevance scoring covered {len(scores)} of {len(entries)}")
     for n, e in enumerate(entries):
         e["match"] = scores[n].match if n in scores else "partial"  # the scorer ran out of time: it can only fill a gap, never push out a strong match
     for e in entries:
@@ -1713,8 +1723,39 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
                     tried.add(id(e))
                     have.add(_same_firm(e["company"]))
         lap(f"{len(usable)} after adding the best unchecked ones to reach the minimum")
+    # Never end with nothing: if too few survived, add programmes of the wanted type from official company sites, marked clearly.
+    # They may be the company's programme page rather than the application itself, and the note says so.
+    if RESCUE and len(usable) < MIN_WANTED:
+        usable = _one_per_company(usable)
+        have = {_same_firm(u["company"]) for u in usable + upcoming}
+
+        def best_link(e):
+            for u in (e.get("apply_url"), e.get("url")):
+                if u and _specific_url(u, allow_landing=True) and _official_site(e.get("company", ""), u):
+                    return u
+            return None
+
+        ranked = sorted([e for e in all_entries if not e.get("known") and _same_firm(e["company"]) not in have and e.get("alive") is not False
+                         and e.get("open_status") != "closed" and not (e.get("for_year") and e["for_year"] < first_year) and best_link(e)],
+                        key=lambda e: (e.get("match") != "strong", -e.get("score", 0), e["deadline"]))
+        cands = _one_per_company(ranked)[: (MIN_WANTED - len(usable)) * 3 + 3]
+        links = {id(e): best_link(e) for e in cands}
+        checks = await asyncio.gather(*[asyncio.wait_for(_fetch_page_full(links[id(e)]), 8) for e in cands], return_exceptions=True)
+        for e, res in zip(cands, checks):
+            if len(usable) >= MIN_WANTED:
+                break
+            if isinstance(res, Exception):
+                res = (True, "", "")  # slow or blocked: not proof it is dead
+            if not res[0]:
+                note(e["company"], f"not added (last resort), the link is dead: {links[id(e)]}")
+                continue
+            e["url"], e["alive"], e["fill"] = links[id(e)], True, "rescue"
+            e["open_status"] = e.get("open_status") if e.get("open_status") in ("open", "not_yet_open") else "unknown"
+            usable.append(e)
+            note(e["company"], f"added as a last resort (company page, application link not confirmed): {links[id(e)]}")
+        lap(f"{len(usable)} after the last-resort fill from company pages")
     # confirmed-open programmes first, then the ones we could not confirm
-    FILL_ORDER = {None: 0, "loose": 1, "known": 2, "outside": 3, "known_other": 4}
+    FILL_ORDER = {None: 0, "loose": 1, "known": 2, "outside": 3, "known_other": 4, "rescue": 5}
     usable.sort(key=lambda e: (FILL_ORDER[e.get("fill")], e["match"] != "strong", e.get("open_status") != "open", not _has_specific_link(e), -e["score"], e["deadline"]))
     usable = _one_per_company(usable)
     taken = {_same_firm(u["company"]) for u in usable}
@@ -1738,7 +1779,8 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
             if groups:
                 notes.append("Check you qualify: for " + ", ".join(groups) + ".")
         notes.append({"loose": "A looser match for your interests.", "outside": "Outside your usual interests, shown so you have enough to choose from.",
-                      "known": "Already in My opportunities.", "known_other": "Already in My opportunities."}.get(e.get("fill"), ""))
+                      "known": "Already in My opportunities.", "known_other": "Already in My opportunities.",
+                      "rescue": "This is the company's own programme page. A direct application link was not found, so look for the Apply button there."}.get(e.get("fill"), ""))
         e["note"] = " ".join(n for n in notes if n)
         e.pop("_snippet", None)
         note(e['company'], f"returned ({e['match']}, {e['score']}/10, {e.get('open_status', 'unknown')}): {e['company']} - {e['title'][:50]} [{e.get('field', '')}]")
