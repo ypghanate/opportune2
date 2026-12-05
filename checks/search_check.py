@@ -18,8 +18,8 @@ server._link_alive = alive
 calls = []
 async def tav(q, max_results=10, domains=None):
     calls.append(q)
-    if "apply" in q and "Barclays" in q: return [{"url": "https://search.barclays.com/spring", "title": "Barclays spring", "content": "Barclays spring week"}]
-    return [{"url": f"https://list.com/{len(calls)}", "title": "Top spring weeks", "content": "Goldman Sachs, Barclays and JP Morgan"}]
+    if "apply" in q and "Barclays" in q: return [{"url": "https://search.barclays.com/early-careers/spring", "title": "Barclays spring", "content": "Barclays spring week"}]
+    return [{"url": f"https://list.com/spring/{len(calls)}", "title": "Top spring weeks", "content": "Goldman Sachs, Barclays and JP Morgan"}]
 _real_tavily = server.tavily_search_opportunities
 server.tavily_search_opportunities = tav
 C = server.Candidate
@@ -41,7 +41,7 @@ server.ask = ask
 out = asyncio.run(server.search_opportunities(cv_file_path="x", interests="finance, tech", eligibility_info={"graduation_year": 2028, "location": "London"}, query="", types=["spring week"]))
 for o in out: print(o["company"], "|", o["title"], "|", o["url"], "|", o["score"], o["deadline_assumed"])
 assert [o["company"] for o in out] == ["Goldman Sachs", "Barclays"], out
-assert out[1]["url"] == "https://search.barclays.com/spring"
+assert out[1]["url"] == "https://search.barclays.com/early-careers/spring"
 print("SEARCH CHECKS PASSED")
 
 # ---- caches: the same web search and the same page are not paid for twice
@@ -127,6 +127,15 @@ def _apply_link_checks():
     assert server._programme_page('<a href="https://other.com/quant-spring-week">Quant Spring Week</a>', "https://acme.com/early-careers", "Acme Quant Spring Week", "Acme") is None, "other sites are not followed"
     assert server._has_specific_link({"url": "https://acme.com/early-careers/quant-spring-week"}) and not server._has_specific_link({"url": "https://acme.com/careers"})
     assert server._has_specific_link({"url": "https://acme.com/careers", "apply_url": "https://jobs.acme.com/apply/1"})
+    for bad in ("https://acme.com", "https://acme.com/careers", "https://acme.com/careers/search?q=spring", "https://acme.com/jobs/search",
+                "https://www.indeed.com/viewjob?jk=1", "https://uk.linkedin.com/jobs/view/123", "https://acme.com/students/vacancies", "https://acme.com/early-careers/", "https://www.morganstanley.com/people-opportunities/emea-early-insight-faq", ""):
+        assert not server._specific_url(bad), bad
+    for good in ("https://acme.com/early-careers/quant-spring-week", "https://boards.greenhouse.io/acme/jobs/123", "https://jobs.lever.co/acme/abc-123", "https://morganstanley.tal.net/vx/candidate/so/pm/1/pl/2/opp/22453-2027-Technology-Spring-Insight-Glasgow/en-GB",
+                 "https://jobs.smartrecruiters.com/ni/Wiser/7c0d0fd6-spring-insight-2027-evercore", "https://app.the-trackr.com/programme/4vf3kxd8tk/2027-spring-insight",
+                 "https://acme.wd3.myworkdayjobs.com/en-US/External/job/London/Spring-Week_R1"):
+        assert server._specific_url(good), good
+    assert server._link_ok({"url": "https://acme.com/careers", "apply_url": "https://boards.greenhouse.io/acme/jobs/1"})
+    assert not server._link_ok({"url": "https://acme.com/careers"})
     print("apply-link checks ok")
 
 
@@ -171,3 +180,23 @@ assert cs.CURATED[cs.key("JP Morgan")] == ["jpmorgan.com", "jpmorganchase.com"],
 assert cs.CURATED[cs.key("G Research")] == cs.CURATED[cs.key("G-Research")] == ["gresearch.com"]
 assert all(cs.key(n) in cs.CURATED for n in cs.DEFAULTS), "the fallback employers all have addresses"
 print("COMPANY LIST CHECKS PASSED")
+
+# ---- degree apprenticeships: asked for -> planned for and kept even though they are for school leavers; not asked for -> dropped
+async def _da_ask(messages, schema, model=None, max_tokens=8192):
+    r = await ask(messages, schema, model, max_tokens)
+    if schema is server.SearchPlan:
+        _da_prompts.append(" ".join(str(m.get("content", "")) for m in messages))
+    if schema is server.Candidates:
+        for c in r.opportunities: c.open_to = ["school_leaver"]
+    return r
+_da_prompts = []
+server.ask = _da_ask; server.SITES_ONLY = False; server._CACHE.clear()
+_info = {"graduation_year": 2028, "location": "London"}
+_kept = asyncio.run(server.search_opportunities(cv_file_path="x", interests="finance, tech", eligibility_info=_info, query="", types=["degree apprenticeship"]))
+assert _kept, "school-leaver programmes are kept when degree apprenticeships were asked for"
+assert any("DEGREE APPRENTICESHIPS were requested" in p for p in _da_prompts), "the planner is told to write degree-apprenticeship queries"
+server._CACHE.clear(); _da_prompts.clear()
+_dropped = asyncio.run(server.search_opportunities(cv_file_path="x", interests="finance, tech", eligibility_info=_info, query="", types=["spring week"]))
+assert not [o for o in _dropped if o.get("company")], "school-leaver programmes are not shown to a student who asked for spring weeks"
+assert not any("DEGREE APPRENTICESHIPS were requested" in p for p in _da_prompts)
+print("DEGREE APPRENTICESHIP CHECKS PASSED")

@@ -458,7 +458,7 @@ class Scores(BaseModel):
 
 SEARCH_BUDGET = float(os.environ.get("SEARCH_BUDGET", "70"))  # seconds for the whole search; each stage adapts to what is left
 SEARCH_CONCURRENCY = 8  # Tavily searches at once
-EXTRACT_BATCH = 10  # search results read per model call
+EXTRACT_BATCH = int(os.environ.get("EXTRACT_BATCH", "5"))  # search results read per model call. Smaller = each call answers sooner (list pages can give 30+ entries, which takes a long time to write out); the calls run side by side
 MAX_SHOWN = 8  # most opportunities returned, best first
 LOOSE_MIN_SCORE = 4  # the weakest adjacent match that may fill a thin list
 MIN_WANTED = 4  # below this many results, looser matches are added so the list is not nearly empty
@@ -787,7 +787,7 @@ def _page_text(markup: str, limit: int = 3500) -> str:
 _ATS_HOSTS = re.compile(r"(greenhouse\.io|lever\.co|myworkdayjobs\.com|workday\.com|smartrecruiters\.com|taleo\.net|icims\.com|"
                         r"successfactors\.(?:com|eu)|oraclecloud\.com|eightfold\.ai|avature\.net|ashbyhq\.com|jobvite\.com|"
                         r"workable\.com|apply\.workable|brassring\.com|pinpointhq\.com|teamtailor\.com|bamboohr\.com|hirevue\.com|"
-                        r"ultipro\.com|csod\.com|jobs\.[a-z0-9-]+\.com|careers\.[a-z0-9-]+\.com/(?:job|jobs|apply))", re.I)
+                        r"ultipro\.com|csod\.com|[a-z0-9-]+\.tal\.net|jobs\.[a-z0-9-]+\.com|careers\.[a-z0-9-]+\.com/(?:job|jobs|apply))", re.I)
 _APPLY_TEXT = re.compile(r"\b(apply|application|applications|start (?:your )?application|register|submit)\b", re.I)
 _APPLY_PATH = re.compile(r"/(apply|application|applications|job|jobs|requisition|vacancy|vacancies|position|opening|jobdetail|job-details?)\b|[?&](?:jobid|reqid|requisition|gh_jid)=", re.I)
 _NOT_A_LINK = re.compile(r"(mailto:|tel:|javascript:|linkedin\.com|facebook\.com|twitter\.com|x\.com/|instagram\.com|youtube\.com|tiktok\.com|"
@@ -875,6 +875,39 @@ def _has_specific_link(e: dict) -> bool:
     return bool(e.get("apply_url")) or not _looks_generic(e.get("url") or "")
 
 
+APPLY_LINK_STRICT = os.environ.get("APPLY_LINK_STRICT", "1") != "0"
+_SEARCH_QUERY = re.compile(r"(^|&)(q|query|keyword|keywords|search|searchterm|text|term|location|what|where)=", re.I)
+_LISTING_WORDS = {"search", "search-results", "results", "listings", "listing", "vacancies", "all-jobs", "job-search", "find-a-job", "browse"}
+
+
+def _specific_url(url: str) -> bool:
+    """One role's own page: not a home page, careers hub, search box, results list or job-board/aggregator page."""
+    if not url or not url.startswith("http"):
+        return False
+    try:
+        u = httpx.URL(url)
+    except Exception:
+        return False
+    if _JOB_BOARDS.search(str(u.host)) or _looks_generic(url):
+        return False
+    parts = [p.lower() for p in u.path.split("/") if p]
+    query = u.query.decode() if isinstance(u.query, bytes) else str(u.query or "")
+    if parts and re.search(r"(^|-)(faq|faqs|help|about|contact|blog|news|events|insights?-?faq|how-to-apply|application-process|hiring-process|process)(-|$)", parts[-1]) and not _ATS_HOSTS.search(str(u.host)):
+        return False  # an explainer page about applying, not the application
+    if parts and parts[-1] in _LISTING_WORDS or any(p in ("search", "search-results", "job-search") for p in parts):
+        return False
+    if query and _SEARCH_QUERY.search(query) and not re.search(r"(jobid|job_id|reqid|requisition|gh_jid|id)=", query, re.I):
+        return False
+    return len(parts) >= 2 or bool(_ATS_HOSTS.search(str(u.host) + u.path)) and bool(parts)
+
+
+def _link_ok(e: dict) -> bool:
+    """True when the student would land on the actual application or programme page, not a general site."""
+    if not APPLY_LINK_STRICT:
+        return True
+    return _specific_url(e.get("apply_url") or "") or _specific_url(e.get("url") or "")
+
+
 def _programme_page(markup: str, base: str, title: str, company: str) -> str | None:
     """A hub page often links to a page for each programme. Pick the link on the same site whose text or address names THIS one."""
     parser = _Anchors()
@@ -920,7 +953,8 @@ async def _search_apply_page(company: str, title: str, current: str) -> str | No
     skip = set(co) | _TITLE_NOISE
     words = {w for w in re.findall(r"[a-z0-9]+", short.lower()) if w not in skip and len(w) > 2}
     best, best_points = None, 0
-    for query in (f"{company} {short} apply {year}", f"{company} {title} application {year} careers"):
+    for query in (f"{company} {short} apply {year}", f"{company} {title} application {year} careers",
+                  f"{company} {short} {year} smartrecruiters OR tal.net OR workdayjobs OR greenhouse"):
         results = await tavily_search_opportunities(query, max_results=6)
         for r in results:
             url = r.get("url") or ""
@@ -928,7 +962,7 @@ async def _search_apply_page(company: str, title: str, current: str) -> str | No
                 continue
             parsed = httpx.URL(url)
             host_path = (str(parsed.host) + str(parsed.path)).lower()
-            ats = bool(_ATS_HOSTS.search(host_path))
+            ats = bool(_ATS_HOSTS.search(host_path)) or "the-trackr.com/programme/" in host_path  # Trackr: one page per programme, with its apply link
             own_site = any(w in str(parsed.host).lower() for w in co[:2])
             if not (ats or own_site) or _looks_generic(url) or len(parsed.path) <= 1:
                 continue
@@ -1398,13 +1432,16 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         say("Checking which are open for applications")
 
     await _check_open(pool, now, min(20, max(left(4), 4)), on_item=preview)
-    usable, upcoming = [], []
+    usable, upcoming, nolink = [], [], 0
     for e in pool:
         status = e.get("open_status", "unknown")
         if e.get("alive") is False:
             print(f"[search] dropped, link not working: {e['company']} {e['url']}", file=sys.stderr)
         elif e.get("for_year") and e["for_year"] < first_year:
             print(f"[search] dropped, the page is for {e['for_year']}: {e['company']} {e['url']}", file=sys.stderr)
+        elif not _link_ok(e):
+            print(f"[search] dropped, only a general page and no application link: {e['company']} {e['url']}", file=sys.stderr)
+            nolink += 1
         elif status == "not_yet_open":
             upcoming.append(e)  # not open yet: the agent watches it and books the application when it opens
         elif status == "closed":
@@ -1429,6 +1466,9 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         for e in extra:
             if e.get("alive") is False or e.get("open_status") == "closed" or (e.get("for_year") and e["for_year"] < first_year):
                 continue
+            if not _link_ok(e):
+                nolink += 1
+                continue
             if e.get("open_status") == "not_yet_open":
                 upcoming.append(e)
             else:
@@ -1444,7 +1484,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
             for e in _one_per_company([x for x in spares if id(x) not in tried and _same_firm(x["company"]) not in have]):
                 if len(usable) >= MIN_WANTED:
                     break
-                if e.get("deadline") and e.get("url"):
+                if e.get("deadline") and e.get("url") and _link_ok(e):
                     e["fill"], e["open_status"] = tag, "unknown"
                     usable.append(e)
                     tried.add(id(e))
@@ -1457,6 +1497,8 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     taken = {_same_firm(u["company"]) for u in usable}
     upcoming = _one_per_company([u for u in upcoming if _same_firm(u["company"]) not in taken])
     kept = usable[:max_results]
+    if nolink:
+        trail.append(f"{nolink} left out because they only linked to a general website, not the page to apply")
     gone = len(pool) - len([e for e in pool if e in usable or e in upcoming])
     if gone:
         trail.append(f"{gone} dropped when their pages were checked (dead link, closed or the wrong year)")
