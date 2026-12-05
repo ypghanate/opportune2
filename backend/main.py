@@ -38,7 +38,7 @@ import runner
 import security
 from security import current_user
 
-CATEGORIES = ["internship", "spring_week"]
+CATEGORIES = ["internship", "spring_week", "degree_apprenticeship"]
 MAX_CV_BYTES = 8 * 1024 * 1024  # the frontend says 8 MB
 
 
@@ -46,6 +46,19 @@ def _warm_up():
     """The search and calendar code (the model client, Google's libraries, the CV readers) takes 20 seconds or more to load on
     the small free server. Loading it once at start-up, in the background, keeps that wait away from the first search or
     stage change after a restart."""
+    t0 = time.time()
+    try:
+        if getattr(db, "PG", False):  # how far away the database is: every page makes several queries, so this adds up
+            pool = db._get_pool()
+            times = []
+            for _ in range(3):
+                t1 = time.time()
+                with pool.connection() as conn:
+                    conn.execute("SELECT 1")
+                times.append((time.time() - t1) * 1000)
+            runner.log.info("[db] round trip to the database: %s ms (first, then two more)", ", ".join(f"{t:.0f}" for t in times))
+    except Exception as e:
+        runner.log.warning("[db] latency check failed: %s", e)
     t0 = time.time()
     try:
         import server  # noqa: F401
@@ -95,6 +108,17 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
     max_age=86400,  # the browser remembers the permission check instead of repeating it before every request
 )
+@app.middleware("http")
+async def _slow_requests(request, call_next):
+    """Names any request that takes over 2 seconds, so a slow page can be traced to a route (and the log says how long)."""
+    started = time.time()
+    response = await call_next(request)
+    took = time.time() - started
+    if took > 2 and request.method != "OPTIONS":
+        runner.log.warning("[slow] %s %s took %.1fs (status %s)", request.method, request.url.path, took, response.status_code)
+    return response
+
+
 app.add_middleware(GZipMiddleware, minimum_size=800)  # the lists of opportunities, applications and companies shrink a lot
 
 
@@ -307,7 +331,7 @@ def google_disconnect(user=Depends(current_user)):
 
 
 # ---------------------------------------------------------------- opportunities
-CATEGORY_OF = {"spring week": "spring_week", "hackathons": "hackathon", "other_competitions": "other"}
+CATEGORY_OF = {"spring week": "spring_week", "degree apprenticeship": "degree_apprenticeship", "hackathons": "hackathon", "other_competitions": "other"}
 
 
 def view(row: dict) -> dict:
@@ -353,8 +377,10 @@ class SearchIn(BaseModel):
 @app.post("/api/opportunities/search")
 async def search(body: SearchIn, user=Depends(current_user)):
     profile, cv_path = db.get_profile(user["id"])
-    if not all(profile.get(k) for k in ("name", "university", "degree", "graduation_year")):
-        raise HTTPException(400, "Complete your profile first")
+    labels = {"name": "name", "university": "university", "degree": "degree", "graduation_year": "graduation year"}
+    gaps = [v for k, v in labels.items() if not profile.get(k)]
+    if gaps:
+        raise HTTPException(400, "Complete your profile first. Missing: " + ", ".join(gaps))
     if not cv_path or not Path(cv_path).exists():
         raise HTTPException(400, "Upload your CV on the Profile page first")
     if not db.get_google_token(user["id"]):
@@ -684,7 +710,7 @@ async def change_stage(
 class ImportIn(BaseModel):
     """An application the student already had before using Springly."""
     company: str = Field(min_length=1, max_length=80)
-    kind: Literal["spring week", "internship"]
+    kind: Literal["spring week", "internship", "degree apprenticeship"]
     stage: Literal["to_apply", "applied", "oa", "interview", "assessment_centre", "offer", "rejected"]
     title: str = Field(default="", max_length=120)
     url: str = Field(default="", max_length=500)
@@ -702,7 +728,7 @@ async def import_application(body: ImportIn, user=Depends(current_user)):
     import server as tools
     uid = user["id"]
     company = " ".join(body.company.split())
-    kind_word = "Spring Week" if body.kind == "spring week" else "Internship"
+    kind_word = {"spring week": "Spring Week", "degree apprenticeship": "Degree Apprenticeship"}.get(body.kind, "Internship")
     title = body.title.strip() or f"{company} {kind_word}"
     key = db.web_key(company, body.kind)
     if await asyncio.to_thread(db.application_exists, uid, key):
