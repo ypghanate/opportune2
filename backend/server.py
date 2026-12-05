@@ -23,7 +23,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from mcp.server.fastmcp import FastMCP
 from anthropic import AsyncAnthropic, BadRequestError
-from pydantic import ConfigDict, BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from tavily import TavilyClient
 
 import progress
@@ -119,7 +119,7 @@ def _inline_refs(node, defs):
     return node
 
 
-NO_FORCE: set[str] = set()  # models that rejected a forced tool_choice (the others keep it, which is far more reliable than asking nicely)
+FORCE_TOOL = True  # flips to False if a model rejects a forced tool_choice
 
 
 async def ask(messages: list[dict], schema: type[BaseModel], model: str | None = None, max_tokens: int = 8192):
@@ -127,6 +127,7 @@ async def ask(messages: list[dict], schema: type[BaseModel], model: str | None =
     Claude answers through one tool whose input schema is the pydantic model.
     `messages` use the usual roles; "system" messages are moved to Claude's separate system prompt.
     Some models reject a forced tool_choice (400), so we then fall back to asking it to call the tool."""
+    global FORCE_TOOL
     raw = schema.model_json_schema()
     input_schema = _inline_refs({k: v for k, v in raw.items() if k != "$defs"}, raw.get("$defs", {}))
     system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
@@ -145,43 +146,31 @@ async def ask(messages: list[dict], schema: type[BaseModel], model: str | None =
             kwargs["system"] = [{"type": "text", "text": sys_text, "cache_control": {"type": "ephemeral"}}]
         try:
             capacity.simulate("claude")
-            started = time_module.monotonic()
-            reply = await llm.messages.create(model=model or MODEL, max_tokens=max_tokens, messages=chat, tools=tools, **kwargs)
-            took = time_module.monotonic() - started
-            if took > 8:  # shows whether a slow search is waiting on Claude (long answers or a slow API) or on this server
-                print(f"[ask] slow Claude call: {took:.0f}s, {model or MODEL}, {getattr(reply.usage, 'input_tokens', '?')} tokens in, {getattr(reply.usage, 'output_tokens', '?')} out ({schema.__name__})", file=sys.stderr)
-            return reply
+            return await llm.messages.create(model=model or MODEL, max_tokens=max_tokens, messages=chat, tools=tools, **kwargs)
         except Exception as e:
             if not (forced and isinstance(e, BadRequestError) and "tool_choice" in str(e)):  # handled below, not a key or credit problem
                 capacity.note(e)
             raise
 
-    which = model or MODEL
-    if which not in NO_FORCE:
+    if FORCE_TOOL:
         try:
             response = await call(True)
         except BadRequestError as e:
             if "tool_choice" not in str(e):
                 raise
-            print(f"[ask] {which} rejects forced tool_choice, using auto for that model", file=sys.stderr)
-            NO_FORCE.add(which)
+            print("[ask] model rejects forced tool_choice, falling back to auto", file=sys.stderr)
+            FORCE_TOOL = False
             response = await call(False)
     else:
         response = await call(False)
 
-    last_error = None
-    for attempt in range(3):  # auto mode can answer in text or with an empty tool call: ask again rather than fail
+    block = next((b for b in response.content if b.type == "tool_use"), None)
+    if block is None:  # auto mode can occasionally answer in text: one more try
+        response = await call(False)
         block = next((b for b in response.content if b.type == "tool_use"), None)
-        if block is not None:
-            try:
-                return schema.model_validate(block.input)
-            except Exception as err:
-                last_error = err
-        if attempt < 2:
-            response = await call(False)
-    if last_error:
-        raise last_error
-    raise ValueError(f"Claude did not return a structured answer (stop reason: {response.stop_reason})")
+    if block is None:
+        raise ValueError(f"Claude did not return a structured answer (stop reason: {response.stop_reason})")
+    return schema.model_validate(block.input)
 
 
 # ---------------------------------------------------------------------------
@@ -395,15 +384,7 @@ _SPRING_LIKE = re.compile(r"\b(spring[\s-]*(week|insight|into|programme|program|
                           r"first[\s-]*year[\s-]*(programme|program|insight|experience|scheme)|launchpad)\b", re.I)
 
 
-def _require_title(schema: dict, _cls) -> None:
-    schema.setdefault("required", [])
-    if "title" not in schema["required"]:
-        schema["required"].append("title")  # the model must name each programme (the code still copes if it does not)
-
-
 class Candidate(BaseModel):
-    model_config = ConfigDict(json_schema_extra=_require_title)
-
     index: int = Field(description="The 'index' of the search result this came from")
     company: str = Field(description="The ONE employer running this programme, e.g. 'Goldman Sachs'. Never a job board or a list site")
     title: str = Field(default="", description="Programme name, e.g. 'Spring into Banking 2027' or 'Software Engineering Summer Internship 2027'")
@@ -491,11 +472,6 @@ EXTRACT_BATCH = int(os.environ.get("EXTRACT_BATCH", "5"))  # search results read
 MAX_SHOWN = int(os.environ.get("MAX_SHOWN", "12"))  # most opportunities returned, best first
 LOOSE_MIN_SCORE = 4  # the weakest adjacent match that may fill a thin list
 MIN_WANTED = int(os.environ.get("MIN_WANTED", "6"))  # below this many results, looser matches are added so the list is not nearly empty
-TRACE_COMPANIES = [c.strip() for c in os.environ.get("TRACE_COMPANIES", "Bank of America,BNP Paribas,Deutsche Bank,Moelis,BlackRock,Citi,Goldman Sachs,JPMorgan,Morgan Stanley,Rothschild,UBS,Houlihan Lokey,Evercore,Standard Chartered,HSBC,Barclays,Nomura,Lazard,PJT Partners,Macquarie").split(",") if c.strip()]  # the log says why each of these was or was not shown
-PLAN_TIMEOUT = float(os.environ.get("PLAN_TIMEOUT", "25"))  # seconds the planning call may take; on timeout the search falls back to a fixed employer list
-MAX_EMPLOYERS = int(os.environ.get("MAX_EMPLOYERS", "45"))  # employers looked up directly in one search (about one Tavily credit each)
-ALWAYS_EMPLOYERS = [c.strip() for c in os.environ.get("ALWAYS_EMPLOYERS", "Bank of America,BNP Paribas,Deutsche Bank,Moelis,BlackRock,Citi,Goldman Sachs,J.P. Morgan,Morgan Stanley,Rothschild & Co,UBS,Houlihan Lokey,Evercore,Standard Chartered,HSBC,Barclays,Lazard,Nomura,Jefferies,PJT Partners").split(",") if c.strip()]  # added to every open search; the ranking still puts the best fits first
-FILL_TARGET = os.environ.get("FILL_TO_MAX", "1") != "0"  # keep adding valid-link programmes up to MAX_SHOWN, not just MIN_WANTED
 MAX_WATCH = 3  # programmes that are not open yet and are watched, on top of the open ones
 MAX_RESOLVE = 20  # companies found on list pages that we look up on their own
 
@@ -915,24 +891,7 @@ APPLY_LINK_STRICT = os.environ.get("APPLY_LINK_STRICT", "1") != "0"
 _SEARCH_QUERY = re.compile(r"(^|&)(q|query|keyword|keywords|search|searchterm|text|term|location|what|where)=", re.I)
 _LISTING_VOCAB = {"our", "early", "career", "careers", "insight", "insights", "student", "students", "graduate", "graduates", "undergraduate", "programme", "programmes",
                   "program", "programs", "opportunities", "opportunity", "internship", "internships", "pre", "scheme", "schemes", "apprenticeship", "apprenticeships",
-                  "talent", "campus", "uk", "emea", "europe", "and", "the", "for", "london", "edinburgh", "glasgow", "birmingham", "manchester", "leeds", "bristol", "ireland", "dublin", "in", "at", "html", "htm", "aspx", "php"}
-_DEAD_END = {"your-application", "your-applications", "application", "applications", "apply", "apply-now", "how-to-apply", "error", "errors", "404", "not-found", "notfound",
-             "page-not-found", "unavailable", "expired", "oops", "login", "sign-in", "register", "accessdenied", "access-denied"}
-_ERROR_TITLE = re.compile(r"^\W*(error|404|oops|sorry)\b|not found|no longer (available|open|accepting)|can.?t be found|has expired|unavailable|access denied", re.I)
-
-
-def _error_page(final_url: str, markup: str) -> bool:
-    """A page that loaded but is an error or an expired-posting notice (many career systems answer 200 for those)."""
-    try:
-        path = httpx.URL(final_url).path.lower().rstrip("/").rsplit("/", 1)[-1]
-    except Exception:
-        path = ""
-    if path in _DEAD_END and path not in ("apply", "application", "applications", "apply-now", "register", "login", "sign-in", "your-application"):
-        return True
-    m = re.search(r"<title[^>]*>(.*?)</title>", markup[:20000] or "", re.I | re.S)
-    return bool(m and _ERROR_TITLE.search(" ".join(m.group(1).split())))
-
-
+                  "talent", "campus", "uk", "emea", "europe", "and", "the", "for", "html", "htm", "aspx", "php"}
 _LISTING_WORDS = {"search", "search-results", "results", "listings", "listing", "vacancies", "all-jobs", "job-search", "find-a-job", "browse"}
 
 
@@ -957,10 +916,6 @@ def _specific_url(url: str) -> bool:
     query = u.query.decode() if isinstance(u.query, bytes) else str(u.query or "")
     if parts and re.search(r"(^|-)(faq|faqs|help|about|contact|blog|news|events|insights?-?faq|how-to-apply|application-process|hiring-process|process)(-|$)", parts[-1]) and not _ATS_HOSTS.search(str(u.host)):
         return False  # an explainer page about applying, not the application
-    if re.search(r"talent[-_ ]?(community|network|pool)|join[-_]our|register[-_]your[-_]interest|mailing[-_]list|keep[-_]in[-_]touch|general[-_]application|speculative", u.path, re.I):
-        return False  # a sign-up list, not a role
-    if parts and parts[-1].rsplit(".", 1)[0] in _DEAD_END:
-        return False  # "your-application", "apply", "error": a how-to-apply, a bare form or an error page, not this role
     if parts and all(t in _LISTING_VOCAB for t in re.split(r"[-_.]+", parts[-1]) if t):
         return False  # "our-programmes.html", "insight-programs": a list of programmes, not one of them
     if parts and parts[-1] in _LISTING_WORDS or any(p in ("search", "search-results", "job-search") for p in parts):
@@ -968,14 +923,6 @@ def _specific_url(url: str) -> bool:
     if query and _SEARCH_QUERY.search(query) and not re.search(r"(jobid|job_id|reqid|requisition|gh_jid|id)=", query, re.I):
         return False
     return len(parts) >= 2 or bool(_ATS_HOSTS.search(str(u.host) + u.path)) and bool(parts)
-
-
-DROP_UNVERIFIED = os.environ.get("DROP_UNVERIFIED", "1") != "0"  # a page the site would not let us read, with no verified application link, is not shown
-ALLOW_UNCHECKED = os.environ.get("ALLOW_UNCHECKED", "0") == "1"  # the old last resort: show programmes whose page was never opened
-
-
-def _unverified(e: dict) -> bool:
-    return DROP_UNVERIFIED and e.get("open_status", "unknown") == "unknown" and not e.get("page_read") and not e.get("apply_url")
 
 
 def _link_ok(e: dict) -> bool:
@@ -1065,38 +1012,9 @@ async def _link_alive(url: str) -> bool:
         if r.status_code in (404, 410):
             return False
         final = httpx.URL(str(r.url))
-        if _error_page(str(r.url), r.text if "html" in r.headers.get("content-type", "html") and r.status_code < 400 else ""):
-            return False  # includes a redirect to an /Error page that itself answers 403
         return not (final.host == httpx.URL(url).host and len(final.path) <= 1)
     except Exception:
         return False  # an application link we cannot reach is not worth swapping in
-
-
-_CLOSED_STRONG = re.compile(r"no longer (accepting|available|open|taking applications)|(job|position|role|vacancy|posting|programme|program)\s+(has\s+)?(expired|been filled|is closed|has closed)|this (job|position|role|vacancy) is no longer", re.I)
-_CLOSED_SOFT = re.compile(r"(applications?|recruitment)\s+(are\s+|is\s+|have\s+|has\s+)?(now\s+)?closed", re.I)
-_DATE_AFTER = re.compile(r"(closing date|application deadline|deadline|apply by|applications? close[sd]?( on)?)\s*[:\-–]?\s*(?:is\s+|was\s+)?(\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?,?\s+\d{4}|[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})", re.I)
-
-
-def _closed_by_text(text: str, now: datetime, year: int) -> str | None:
-    """Plain wording that settles it without asking a model: 'no longer accepting', 'this job has expired', or a closing date in the past."""
-    text = text or ""
-    m = _CLOSED_STRONG.search(text)
-    if m:
-        return m.group(0)[:60]
-    for dm in _DATE_AFTER.finditer(text):
-        raw = re.sub(r"(\d)(st|nd|rd|th)", r"\1", dm.group(3)).replace(".", "").replace(",", "")
-        for fmt in ("%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y"):
-            try:
-                when = datetime.strptime(raw, fmt).replace(tzinfo=timezone.utc)
-            except ValueError:
-                continue
-            if when < now:
-                return f"closing date {dm.group(3)} has passed"[:60]
-            break
-    m = _CLOSED_SOFT.search(text)
-    if m and str(year) not in text:  # 'applications are closed' on a page that never mentions this year's intake
-        return m.group(0)[:60]
-    return None
 
 
 async def _fetch_page_full(url: str) -> tuple[bool, str, str]:
@@ -1109,8 +1027,6 @@ async def _fetch_page_full(url: str) -> tuple[bool, str, str]:
             response = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
         if response.status_code in (404, 410):
             return False, "", ""
-        if _error_page(str(response.url), ""):
-            return False, "", ""  # redirected to an /Error page
         if response.status_code >= 400:  # blocked, rate limited or a server hiccup: the page may be fine, we just cannot read it
             return True, "", ""
         final = httpx.URL(str(response.url))
@@ -1118,8 +1034,6 @@ async def _fetch_page_full(url: str) -> tuple[bool, str, str]:
             return False, "", ""
         if "html" not in response.headers.get("content-type", "html"):
             return True, "", ""
-        if _error_page(str(response.url), response.text):
-            return False, "", ""
         return True, _page_text(response.text), response.text
     except Exception:  # a slow or odd career site is not proof the link is dead; only a clear 404 or a redirect to the home page is
         return True, "", ""
@@ -1134,7 +1048,7 @@ async def _check_open(pool: list[dict], now: datetime, seconds: float, on_item=N
     """Reads each programme's own page and records whether applications have actually opened."""
     sem = asyncio.Semaphore(10)
 
-    keep = ("alive", "page_read", "open_status", "open_evidence", "for_year", "deadline", "deadline_assumed", "opens_on", "apply_url")
+    keep = ("alive", "open_status", "open_evidence", "for_year", "deadline", "deadline_assumed", "opens_on", "apply_url")
 
     async def one(e):
         try:
@@ -1180,7 +1094,6 @@ async def _check_open(pool: list[dict], now: datetime, seconds: float, on_item=N
             if candidate:
                 link_check = asyncio.create_task(_link_alive(candidate))  # checked while the model reads the page
                 e["_apply_candidate"] = candidate
-            e["page_read"] = bool(text)
             try:
                 await _read_open_status(e, text or e.get("_snippet", ""), now)
             finally:
@@ -1191,22 +1104,10 @@ async def _check_open(pool: list[dict], now: datetime, seconds: float, on_item=N
                     except Exception:
                         pass
                 e.pop("_apply_candidate", None)
-            if e.get("apply_url") and not text and e.get("open_status") in (None, "unknown"):
-                try:  # the programme's own page blocked us: read the application page instead
-                    _ok, apply_text, _m = await asyncio.wait_for(_fetch_page_full(e["apply_url"]), 8)
-                    if apply_text:
-                        e["page_read"] = True
-                        await _read_open_status(e, apply_text, now)
-                except Exception:
-                    pass
 
     async def _read_open_status(e, text, now):
         if not e.get("alive") or not text:
             e["open_status"] = "unknown"
-            return
-        shut = _closed_by_text(text, now, now.year + 1)
-        if shut:
-            e["open_status"], e["open_evidence"], e["for_year"] = "closed", shut, None
             return
         system = (f"Today is {now:%d %B %Y}. Below is text from a web page about '{e['title']}' at {e['company']}. "
                   "Decide whether applications for this programme are open RIGHT NOW. Use only what the text says; if it does not say, answer unknown. "
@@ -1247,23 +1148,6 @@ async def search_opportunities(
         return [{"error": f"Could not read CV: {e}"}]
 
     began = time_module.monotonic()
-    trace: dict[str, list[str]] = {}
-
-    def note(company: str, msg: str):
-        print(f"[search] {msg}", file=sys.stderr)
-        trace.setdefault(_same_firm(company or ""), []).append(msg)
-
-    def report(final: list[dict]):
-        """For each company on the watch list: was it planned, found, and what removed it. One line each, in the log."""
-        shown_firms = {_same_firm(e["company"]) for e in final}
-        for name in TRACE_COMPANIES:
-            k = _same_firm(name)
-            same = lambda a: bool(a) and bool(k) and (a == k or a.startswith(k) or k.startswith(a))
-            planned = any(same(_same_firm(n)) for n in employers)
-            status = "SHOWN" if any(same(f) for f in shown_firms) else "not shown"
-            notes = [m for key, msgs in trace.items() if same(key) for m in msgs]
-            why = "; ".join(notes) or ("nothing was found for it" if planned else "not on the planned employer list")
-            print(f"[why] {name}: {status} | planned={planned} | {why[:600]}", file=sys.stderr)
     print(f"[search] CV read, starting ({time_module.monotonic() - t_in:.1f}s since the call began)", file=sys.stderr)
 
     trail: list[str] = []  # a short plain-English account of what was cut, handed back when the list is thin
@@ -1360,16 +1244,13 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         basic_job = asyncio.ensure_future(_search_many(basic, per_query=10, seconds=14))
     try:
         plan = await asyncio.wait_for(ask([{"role": "system", "content": plan_system},
-                                           {"role": "user", "content": query or "Find opportunities for me"}], SearchPlan, model=FAST_MODEL), PLAN_TIMEOUT)
+                                           {"role": "user", "content": query or "Find opportunities for me"}], SearchPlan, model=FAST_MODEL), 10)
         queries = [q.strip() for q in plan.queries if q.strip()][:12]
         employers = list(dict.fromkeys(e.strip() for e in plan.employers if e.strip()))[:30]
         student_country = plan.student_country or student_country
     except Exception as e:
         print(f"[search] planning failed, using simple queries: {e}", file=sys.stderr)
         queries, employers = [], []
-    if not query.strip():  # an open search: always include the big names too (a search that names a field or a company is left alone)
-        have_firms = {_same_firm(n) for n in employers}
-        employers = (employers + [n for n in ALWAYS_EMPLOYERS if _same_firm(n) not in have_firms])[:MAX_EMPLOYERS]
     if SITES_ONLY:
         queries = []
         if not employers:
@@ -1391,7 +1272,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     wanted = types[0] if types[0] in Candidate.model_fields["type"].annotation.__args__ else "internship"
     stage_word = STAGE_WORDS.get(next(iter(stage_ok - {"any_undergraduate"}), ""), "")
     stubs = [Candidate(index=0, company=n, title="", type=wanted, page_is_this_company_only=False, location="Unknown") for n in employers]
-    print(f"[search] {len(stubs)} employers to look up directly: {', '.join(employers)}", file=sys.stderr)
+    print(f"[search] {len(stubs)} employers to look up directly", file=sys.stderr)
     employer_job = asyncio.ensure_future(_resolve_many(stubs, context, now.year + 1, stage_word, " or ".join(types), min(34, max(left(30), 8)))) if stubs else None
 
     more = await _search_many(queries, per_query=10, seconds=min(14, max(left(40), 6))) if queries else []
@@ -1434,8 +1315,6 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         except Exception as e:
             employer_job.cancel()
             print(f"[search] employer lookups did not finish: {e}", file=sys.stderr)
-    for _r, _c in direct + resolved + from_employers:
-        trace.setdefault(_same_firm(_c.company), []).append(f"found '{_c.title[:40]}' as {_c.type}")
     lap(f"{len(direct)} programmes found on their own pages; {len(resolved)} from list-page companies; {len(from_employers)} from {len(stubs)} employers looked up")
 
     # 4. Tidy up: one per company programme, nothing closed, eligibility rules
@@ -1452,23 +1331,19 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         key = (_norm(c.company), c.type)  # one entry per company and kind of programme
         if key in seen:
             dropped["same company twice"] += 1
-            note(c.company, f"skipped (same company twice): {c.company} - {c.title[:50]} [{c.type}]")
             continue
         years_named = [int(y) for y in re.findall(r"(?<!\d)(20[12]\d)(?!\d)", f"{c.title} {r['url']}")]
         if (c.programme_year and c.programme_year < first_year) or (years_named and max(years_named) < first_year and not c.programme_year):
             dropped[f"from before {first_year}"] += 1
-            note(c.company, f"skipped (from before {first_year}): {c.company} - {c.title[:50]}")
             continue
         if c.type not in types:  # only the kinds of programme the student asked for
             dropped["not a wanted type"] += 1
-            note(c.company, f"skipped (not a wanted type): {c.company} - {c.title[:50]} [{c.type}]")
             wrong_types[c.type] += 1
             continue
         already_have = f"web|{_norm(c.company)}|{c.type}" in known  # kept aside: only shown if there are too few new ones
         start, deadline = _parse_dt(c.date), _parse_dt(c.deadline)
         if (deadline and deadline < now) or (start and start < now):
             dropped["already closed or started"] += 1
-            note(c.company, f"skipped (already closed or started): {c.company} - {c.title[:50]} [{c.type}]")
             continue
         wanted_genders = {_gender_key(g) for g in c.gender_requirement} - {""}
         if "women" in c.restricted_to:
@@ -1477,7 +1352,6 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
             wanted_genders.add("male")
         if wanted_genders and user_gender not in wanted_genders:  # also hides them when no gender is set on the profile
             dropped["restricted to a gender you are not"] += 1
-            note(c.company, f"skipped (restricted to a gender you are not): {c.company} - {c.title[:50]} [{c.type}]")
             continue
         country = _country_key(c.country)
         if not c.online and country not in _ANYWHERE and country != my_country:
@@ -1490,15 +1364,12 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         if "specific_universities" in c.restricted_to and c.universities_allowed and my_uni and \
                 not any(_norm(u) and (_norm(u) in my_uni or my_uni in _norm(u)) for u in c.universities_allowed):
             dropped["limited to other universities"] += 1
-            note(c.company, f"skipped (limited to other universities): {c.company} - {c.title[:50]} [{c.type}]")
             continue
         if c.graduation_year_requirement and grad.isdigit() and int(grad) not in c.graduation_year_requirement:
             dropped["other graduation year"] += 1
-            note(c.company, f"skipped (other graduation year): {c.company} - {c.title[:50]} [{c.type}]")
             continue
         if c.open_to and not (set(c.open_to) & stage_ok):  # e.g. a PhD or penultimate-year scheme for a first year
             dropped["not open to your year of study"] += 1
-            note(c.company, f"skipped (not open to your year of study): {c.company} - {c.title[:50]} [{c.type}]")
             continue
         seen.add(key)
         assumed = deadline is None
@@ -1548,7 +1419,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         e["match"] = scores[n].match if n in scores else "partial"  # the scorer ran out of time: it can only fill a gap, never push out a strong match
     for e in entries:
         if e["match"] == "none" or e["score"] < MIN_SCORE:
-            note(e['company'], f"dropped, not relevant to your interests or search ({e['match']}, {e['score']}/10): {e['company']} - {e.get('field') or e['title'][:50]}")
+            print(f"[search] dropped, not relevant to your interests or search ({e['match']}, {e['score']}/10): {e['company']} - {e.get('field') or e['title'][:50]}", file=sys.stderr)
     known_pool = sorted([e for e in entries if e.get("known")], key=lambda e: -e["score"])  # already in My opportunities: spares only
     entries = [e for e in entries if not e.get("known")]
     before_rank = len(entries)
@@ -1560,9 +1431,6 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     kept_entries = _one_per_company(_keep_relevant(entries))
     if len(entries) - len(kept_entries):
         trail.append(f"{len(entries) - len(kept_entries)} adjacent to your field, set aside")
-        for e in entries:
-            if e not in kept_entries:
-                note(e["company"], f"set aside: {e['match']} match, {e['score']}/10, or a second programme at the same company ({e.get('field') or e['title'][:40]})")
     have = {_same_firm(e["company"]) for e in kept_entries}
     reserve = _one_per_company([e for e in entries if e not in kept_entries and e["score"] >= LOOSE_MIN_SCORE and _same_firm(e["company"]) not in have])  # only used if too few survive the checks
     entries = kept_entries
@@ -1598,18 +1466,16 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     for e in pool:
         status = e.get("open_status", "unknown")
         if e.get("alive") is False:
-            note(e['company'], f"dropped, link not working: {e['company']} {e['url']}")
+            print(f"[search] dropped, link not working: {e['company']} {e['url']}", file=sys.stderr)
         elif e.get("for_year") and e["for_year"] < first_year:
-            note(e['company'], f"dropped, the page is for {e['for_year']}: {e['company']} {e['url']}")
+            print(f"[search] dropped, the page is for {e['for_year']}: {e['company']} {e['url']}", file=sys.stderr)
         elif not _link_ok(e):
-            note(e['company'], f"dropped, only a general page and no application link: {e['company']} {e['url']}")
+            print(f"[search] dropped, only a general page and no application link: {e['company']} {e['url']}", file=sys.stderr)
             nolink += 1
-        elif _unverified(e):
-            note(e['company'], f"dropped, the page blocked us and no application link could be checked: {e['company']} {e['url']}")
         elif status == "not_yet_open":
             upcoming.append(e)  # not open yet: the agent watches it and books the application when it opens
         elif status == "closed":
-            note(e['company'], f"dropped, applications closed: {e['company']} ({e.get('open_evidence', '')})")
+            print(f"[search] dropped, applications closed: {e['company']} ({e.get('open_evidence', '')})", file=sys.stderr)
         else:
             usable.append(e)
     # Never leave the student with a nearly empty list: fill up to MIN_WANTED from the next-best open programmes, best first.
@@ -1618,11 +1484,11 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
     relevant_known = [e for e in known_pool if e["match"] != "none" and e["score"] >= MIN_SCORE]  # a fit you already have beats an unrelated new one
     other_known = [e for e in known_pool if e not in relevant_known]
     for tag, spares in (("loose", reserve), ("known", relevant_known), ("outside", ranked_out), ("known_other", other_known)):
-        if len(usable) >= (MAX_SHOWN if FILL_TARGET else MIN_WANTED) or left(4) <= 4:
+        if len(usable) >= MIN_WANTED or left(4) <= 4:
             break
         usable = _one_per_company(usable)
         have = {_same_firm(u["company"]) for u in usable + upcoming}
-        extra = _one_per_company([e for e in spares if id(e) not in tried and _same_firm(e["company"]) not in have])[: ((MAX_SHOWN if FILL_TARGET else MIN_WANTED) - len(usable)) * 3 + 2]
+        extra = _one_per_company([e for e in spares if id(e) not in tried and _same_firm(e["company"]) not in have])[: (MIN_WANTED - len(usable)) * 3 + 2]
         tried.update(id(e) for e in extra)
         if not extra:
             continue
@@ -1632,10 +1498,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
                 continue
             if not _link_ok(e):
                 nolink += 1
-                note(e['company'], f"dropped (extra), only a general page: {e['company']} {e['url']}")
-                continue
-            if _unverified(e):
-                note(e['company'], f"dropped (extra), the page blocked us and no application link could be checked: {e['company']} {e['url']}")
+                print(f"[search] dropped (extra), only a general page: {e['company']} {e['url']}", file=sys.stderr)
                 continue
             if e.get("open_status") == "not_yet_open":
                 upcoming.append(e)
@@ -1645,7 +1508,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
         lap(f"too few close matches, added from the next best ({tag})")
     # Last guarantee: if the time ran out or too many were dropped, add the best unchecked ones rather than show fewer than the minimum.
     # They are marked as unconfirmed, and the student is told to check the page.
-    if ALLOW_UNCHECKED and len(usable) < MIN_WANTED:
+    if len(usable) < MIN_WANTED:
         usable = _one_per_company(usable)
         have = {_same_firm(u["company"]) for u in usable + upcoming}
         for tag, spares in (("loose", reserve), ("known", relevant_known), ("outside", ranked_out), ("known_other", other_known)):
@@ -1653,7 +1516,7 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
                 if len(usable) >= MIN_WANTED:
                     break
                 if e.get("deadline") and e.get("url") and not _link_ok(e):
-                    note(e['company'], f"not added, only a general page: {e['company']} {e['url']}")
+                    print(f"[search] not added, only a general page: {e['company']} {e['url']}", file=sys.stderr)
                 if e.get("deadline") and e.get("url") and _link_ok(e):
                     e["fill"], e["open_status"] = tag, "unknown"
                     usable.append(e)
@@ -1688,16 +1551,15 @@ IMPORTANT: the web is NOT searched at large. Only each employer's own website is
                       "known": "Already in My opportunities.", "known_other": "Already in My opportunities."}.get(e.get("fill"), ""))
         e["note"] = " ".join(n for n in notes if n)
         e.pop("_snippet", None)
-        note(e['company'], f"returned ({e['match']}, {e['score']}/10, {e.get('open_status', 'unknown')}): {e['company']} - {e['title'][:50]} [{e.get('field', '')}]")
+        print(f"[search] returned ({e['match']}, {e['score']}/10, {e.get('open_status', 'unknown')}): {e['company']} - {e['title'][:50]} [{e.get('field', '')}]", file=sys.stderr)
     for e in upcoming[:MAX_WATCH]:
         opens = (e.get("opens_on") or "")[:10]
         e.update(watch=True, deadline=None, deadline_assumed=False,
                  note=(f"Applications open on {opens}. " if opens else "Applications are not open yet. ") + "The agent will watch the page and book your application when it opens.")
         e.pop("_snippet", None)
         kept.append(e)
-        note(e['company'], f"watching ({e['match']}, {e['score']}/10): {e['company']} - {e['title'][:50]} opens {opens or '?'}")
+        print(f"[search] watching ({e['match']}, {e['score']}/10): {e['company']} - {e['title'][:50]} opens {opens or '?'}", file=sys.stderr)
     lap(f"{len(kept)} returned (after relevance, eligibility and open-for-applications checks)")
-    report(kept)
     if not kept:
         if not results and not from_employers:
             return [{"error": "The web search returned nothing. Check your TAVILY_API_KEY and try again."}]
