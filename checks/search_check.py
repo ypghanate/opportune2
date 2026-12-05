@@ -260,3 +260,5 @@ import asyncio as _a
 _r = _a.run(server._follow_trackr_apply('<a href="https://apply.deshaw.com/x?jobs=1">Apply now</a>', "https://app.the-trackr.com/programme/a/b"))
 assert _r == "https://apply.deshaw.com/x?jobs=1", _r
 print("follow apply ok")
+assert server._trackr_closed("Morgan Stanley Closed Opens 01 Oct 2026") and not server._trackr_closed("Open Applications close in 106 days") and not server._trackr_closed("Soon")
+print("trackr closed ok")
